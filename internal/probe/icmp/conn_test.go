@@ -6,6 +6,8 @@ package icmp
 import (
 	"net"
 	"net/netip"
+	"os"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -107,5 +109,55 @@ func TestPeerAddr(t *testing.T) {
 	}
 	if _, ok := peerAddr(&net.TCPAddr{}); ok {
 		t.Error("peerAddr accepted an address type no ICMP socket returns")
+	}
+}
+
+// openOrSkip opens a socket for the family, or skips (fails, for IPv4 with
+// WISPING_REQUIRE_ICMP set) as engine does.
+func openOrSkip(t *testing.T, v6 bool) *conn {
+	t.Helper()
+	c, err := open(v6, 0xfeed)
+	if err != nil {
+		if !v6 && os.Getenv("WISPING_REQUIRE_ICMP") != "" {
+			t.Fatalf("WISPING_REQUIRE_ICMP is set but no ICMP socket can be opened: %v", err)
+		}
+		t.Skipf("cannot open an ICMP socket here: %v", err)
+	}
+	t.Cleanup(c.close)
+	return c
+}
+
+// The OS default (8 KiB on macOS) holds a few dozen replies, so a short
+// reader stall would record loss that did not happen on the network.
+func TestOpenRaisesReceiveBuffer(t *testing.T) {
+	for _, v6 := range []bool{false, true} {
+		t.Run(map[bool]string{false: "ipv4", true: "ipv6"}[v6], func(t *testing.T) {
+			testReceiveBuffer(t, v6)
+		})
+	}
+}
+
+func testReceiveBuffer(t *testing.T, v6 bool) {
+	c := openOrSkip(t, v6)
+	sc, ok := c.socket().(syscall.Conn)
+	if !ok {
+		t.Fatalf("socket %T has no SyscallConn", c.socket())
+	}
+	raw, err := sc.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var size int
+	var serr error
+	if err := raw.Control(func(fd uintptr) {
+		size, serr = syscall.GetsockoptInt(int(fd), syscall.SOL_SOCKET, syscall.SO_RCVBUF)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if serr != nil {
+		t.Fatal(serr)
+	}
+	if size < 64<<10 {
+		t.Errorf("SO_RCVBUF = %d, want at least 64 KiB", size)
 	}
 }

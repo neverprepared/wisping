@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/netip"
 	"runtime"
@@ -29,6 +30,9 @@ const (
 	// ModeRaw is a raw socket, which on Linux needs CAP_NET_RAW.
 	ModeRaw Mode = "raw"
 )
+
+// receiveBuffer is the socket receive buffer size requested on open.
+const receiveBuffer = 1 << 20
 
 // waitKey identifies one outstanding echo request. A reply must match all
 // three fields: where it came from, the sequence number, and the attempt
@@ -94,6 +98,15 @@ func open(v6 bool, token uint64) (*conn, error) {
 		id:      int(binary.BigEndian.Uint16(idBytes[:])),
 		checkID: mode == ModeRaw || runtime.GOOS != "linux",
 		waiters: map[waitKey]chan time.Time{},
+	}
+	// The default buffer (8 KiB on macOS, where every ICMP socket also sees
+	// every echo reply on the host) holds a few dozen replies; a short stall
+	// of the reader would then record loss that did not happen. Linux caps
+	// the request at net.core.rmem_max, which is acceptable.
+	if s, ok := c.socket().(interface{ SetReadBuffer(int) error }); ok {
+		if err := s.SetReadBuffer(receiveBuffer); err != nil {
+			slog.Warn("cannot enlarge the ICMP receive buffer", "ipv6", v6, "err", err)
+		}
 	}
 	go c.readLoop()
 	return c, nil
@@ -200,6 +213,14 @@ func (c *conn) ping(ctx context.Context, dst netip.Addr, counter uint64, timeout
 	case <-ctx.Done():
 		return 0, false
 	}
+}
+
+// socket is the operating-system socket under the ICMP wrapper.
+func (c *conn) socket() net.PacketConn {
+	if c.v6 {
+		return c.pc.IPv6PacketConn().PacketConn
+	}
+	return c.pc.IPv4PacketConn().PacketConn
 }
 
 func (c *conn) close() {
