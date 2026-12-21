@@ -260,13 +260,13 @@ This is documented behaviour.
 
 ### Sizing
 
-Measured by the storage review with a compact schema equivalent to the `raw`
-table above, 20 pings every 60 seconds: 4.7 MB per target for 30 days of raw
-data. With quantile-shaped rollup rows the three tiers came to about 12.9 MB
-per target, 1.3 GB per 100 targets. Histogram rollup rows have not been
-measured; build step 1 measures them on realistic data and records the result
-here. If a histogram row averages more than twice the 80-byte baseline, the
-encoding is revisited before step 6.
+Measured on 2026-12-21 with `TestSizing` (5 synthetic targets, 20 pings every
+60 seconds, default retention, log-normal latencies around 20 ms): per target,
+raw 4.63 MB, medium 7.83 MB, long 5.21 MB, total 17.67 MB; about 1.77 GB for
+100 targets. Histogram blobs average 112 bytes in the medium tier and 195 bytes
+in the long tier. Real links with wider latency spread will produce larger
+histograms. This exceeds the 160-byte threshold, so the histogram encoding is
+to be revisited before the rollup job is built.
 
 ## 4. Probes
 
