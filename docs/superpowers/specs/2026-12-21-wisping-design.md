@@ -737,10 +737,9 @@ says so.
 8. Backup command, notices generation, packaging for Linux and macOS on amd64
    and arm64, documentation
 
-## 15. Open decisions
+## 15. Decisions and assumptions
 
-Items 2 and 3 were written on the designer's recommendations. The
-owner has not yet confirmed them.
+All three were confirmed by the owner on 2026-12-21.
 
 1. **The name: decided, Wisping.** The working title was already used by
    `github.com/base0x02/` and `github.com/carrotis/` projects of that name,
@@ -752,9 +751,9 @@ owner has not yet confirmed them.
    cannot have an organisation of that exact name. `wisping.com` is registered
    and parked; `.org`, `.net` and `.io` were unregistered. No trademark
    register has been checked.
-2. **Fidelity of the smoke renderer.** Written as: upstream's drawing rules
+2. **Fidelity of the smoke renderer: decided.** upstream's drawing rules
    with the project's own palette.
-3. **Dependency licences.** Written as: strict allowlist for shipped code.
+3. **Dependency licences: decided.** strict allowlist for shipped code.
 
 Other assumptions:
 
