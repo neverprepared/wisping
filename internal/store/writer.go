@@ -25,7 +25,8 @@ type Stats struct {
 // Put queues a round for writing. It never blocks and never fails: a storage
 // problem must not stop probing. A malformed round is counted and discarded;
 // when the queue is full the oldest rounds are discarded to make room. After
-// Close, rounds are counted as dropped.
+// Close, rounds are counted as dropped. Put takes ownership of r.Timings: the
+// caller must not modify that slice afterwards.
 func (s *Store) Put(r round.Round) {
 	valid := r.Target != "" && r.Source != "" && r.Sent > 0 &&
 		r.Lost >= 0 && r.Lost <= r.Sent && len(r.Timings) == r.Sent-r.Lost

@@ -680,6 +680,8 @@ successful attempts only.
 ```
 cmd/wisping/          entry point
 internal/config/      parse, validate, watch
+internal/hist/        histogram
+internal/round/       the round value shared by probes, sink and store
 internal/scheduler/
 internal/probe/       icmp, tcp, dns, http
 internal/sink/

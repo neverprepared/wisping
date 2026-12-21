@@ -11,7 +11,7 @@ SmokePing's own contributor list also credits:
 
 and there are many more contributors recorded in SmokePing's
 [CHANGES file](https://github.com/oetiker/SmokePing/blob/master/CHANGES) and
-its git history.
+its [git history](https://github.com/oetiker/SmokePing/commits/master).
 
 ## What Wisping takes from SmokePing
 
