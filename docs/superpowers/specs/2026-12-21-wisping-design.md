@@ -166,7 +166,7 @@ histogram of the pool. Lost attempts contribute to `lost` only. A bucket with
 total loss stores an empty histogram and null `min`/`max`; this is valid.
 
 Both rollup tiers are computed from raw rows, never from another rollup.
-Config validation rejects a raw retention shorter than one day.
+Config validation rejects a retention shorter than one day for any tier.
 
 ### Histogram encoding
 
@@ -260,13 +260,21 @@ This is documented behaviour.
 
 ### Sizing
 
-Measured by the storage review with a compact schema equivalent to the `raw`
-table above, 20 pings every 60 seconds: 4.7 MB per target for 30 days of raw
-data. With quantile-shaped rollup rows the three tiers came to about 12.9 MB
-per target, 1.3 GB per 100 targets. Histogram rollup rows have not been
-measured; build step 1 measures them on realistic data and records the result
-here. If a histogram row averages more than twice the 80-byte baseline, the
-encoding is revisited before step 6.
+Measured on 2026-12-21 with `TestSizing`: 5 synthetic targets, 20 pings every
+60 seconds, default retention. Latencies are log-normal around 20 ms, with 1%
+of samples ten times slower. A histogram blob costs about 2 bytes per occupied
+bucket, so its size follows the spread of latencies pooled into the bucket,
+not the number of samples.
+
+| Jitter (log-normal sigma) | Raw | Medium | Long | Total per target | 100 targets | Medium blob | Long blob |
+|---|---|---|---|---|---|---|---|
+| 0.25 (noisy link) | 4.63 MB | 7.83 MB | 5.21 MB | 17.67 MB | 1.77 GB | 112 B | 195 B |
+| 0.05 (stable link) | 4.63 MB | 3.17 MB | 2.09 MB | 9.90 MB | 0.99 GB | 33 B | 64 B |
+
+Real links fall between and beyond these: a stable link stays near the second
+row, while two hours of drifting or heavy-tailed latency can exceed the first.
+The noisy-link case exceeds the 160-byte threshold in the long tier, so the
+histogram encoding is to be revisited before the rollup job is built.
 
 ## 4. Probes
 
@@ -672,6 +680,8 @@ successful attempts only.
 ```
 cmd/wisping/          entry point
 internal/config/      parse, validate, watch
+internal/hist/        histogram
+internal/round/       the round value shared by probes, sink and store
 internal/scheduler/
 internal/probe/       icmp, tcp, dns, http
 internal/sink/
