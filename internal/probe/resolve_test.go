@@ -6,7 +6,9 @@ package probe
 import (
 	"context"
 	"errors"
+	"net"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,19 +17,25 @@ import (
 )
 
 type fakeResolver struct {
-	addrs   []string
-	err     error
-	block   bool
-	network string // records what was asked for
+	addrs []string
+	err   error
+	errs  map[string]error // per-network error, consulted before err
+	block bool
+	late  bool     // ignore the context, answer only once it has ended
+	asked []string // every network asked for, in order
 }
 
 func (f *fakeResolver) LookupNetIP(ctx context.Context, network, host string) ([]netip.Addr, error) {
-	f.network = network
+	f.asked = append(f.asked, network)
 	if f.block {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
-	if f.err != nil {
+	if f.late {
+		<-ctx.Done()
+	} else if e := f.errs[network]; e != nil {
+		return nil, e
+	} else if f.err != nil {
 		return nil, f.err
 	}
 	var out []netip.Addr
@@ -49,11 +57,11 @@ func TestResolve(t *testing.T) {
 		want               string
 		wantNetwork        string
 	}{
-		{"auto prefers the lowest IPv4", "example.net", "auto", dual, "192.0.2.3", "ip"},
-		{"auto falls back to the lowest IPv6", "example.net", "auto", []string{"2001:db8::2", "2001:db8::1"}, "2001:db8::1", "ip"},
+		{"auto prefers the lowest IPv4", "example.net", "auto", dual, "192.0.2.3", "ip4"},
+		{"auto falls back to the lowest IPv6", "example.net", "auto", []string{"2001:db8::2", "2001:db8::1"}, "2001:db8::1", "ip4"},
 		{"ipv4 only", "example.net", "ipv4", dual, "192.0.2.3", "ip4"},
 		{"ipv6 only", "example.net", "ipv6", dual, "2001:db8::1", "ip6"},
-		{"mapped IPv4 counts as IPv4", "example.net", "auto", []string{"::ffff:192.0.2.7"}, "192.0.2.7", "ip"},
+		{"mapped IPv4 counts as IPv4", "example.net", "auto", []string{"::ffff:192.0.2.7"}, "192.0.2.7", "ip4"},
 		{"IPv4 literal needs no lookup", "192.0.2.50", "auto", nil, "192.0.2.50", ""},
 		{"IPv6 literal needs no lookup", "2001:db8::50", "ipv6", nil, "2001:db8::50", ""},
 	}
@@ -67,10 +75,60 @@ func TestResolve(t *testing.T) {
 			if got.String() != c.want {
 				t.Errorf("address = %s, want %s", got, c.want)
 			}
-			if r.network != c.wantNetwork {
-				t.Errorf("lookup network = %q, want %q", r.network, c.wantNetwork)
+			first := ""
+			if len(r.asked) > 0 {
+				first = r.asked[0]
+			}
+			if first != c.wantNetwork {
+				t.Errorf("first lookup network = %q, want %q", first, c.wantNetwork)
 			}
 		})
+	}
+}
+
+func TestResolveAutoNeverFlipsFamilyOnTransientFailure(t *testing.T) {
+	v6 := []string{"2001:db8::2", "2001:db8::1"}
+	cases := []struct {
+		name      string
+		r         *fakeResolver
+		want      string // empty means an error is expected
+		wantAsked []string
+	}{
+		{"transient ip4 error does not fall back", &fakeResolver{addrs: v6,
+			errs: map[string]error{"ip4": &net.DNSError{Err: "server misbehaving", IsTemporary: true}}}, "", []string{"ip4"}},
+		{"ip4 not found falls back to ip6", &fakeResolver{addrs: v6,
+			errs: map[string]error{"ip4": &net.DNSError{Err: "no such host", IsNotFound: true}}}, "2001:db8::1", []string{"ip4", "ip6"}},
+		{"empty ip4 answer falls back to ip6", &fakeResolver{addrs: v6}, "2001:db8::1", []string{"ip4", "ip6"}},
+		{"ip4 present never asks for ip6", &fakeResolver{addrs: append([]string{"192.0.2.9", "192.0.2.3"}, v6...)}, "192.0.2.3", []string{"ip4"}},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := Resolve(context.Background(), c.r, "example.net", "auto")
+			if c.want == "" {
+				if err == nil {
+					t.Fatalf("got %s, want an error", got)
+				}
+			} else if err != nil || got.String() != c.want {
+				t.Fatalf("got %v, %v; want %s", got, err, c.want)
+			}
+			if !slices.Equal(c.r.asked, c.wantAsked) {
+				t.Fatalf("asked %v, want %v", c.r.asked, c.wantAsked)
+			}
+		})
+	}
+}
+
+func TestResolveRejectsALateAnswer(t *testing.T) {
+	_, err := Resolve(context.Background(), &fakeResolver{late: true, addrs: []string{"192.0.2.1"}}, "example.net", "auto")
+	if !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("error = %v, want a deadline error", err)
+	}
+}
+
+func TestResolveNoAddressWording(t *testing.T) {
+	_, err := Resolve(context.Background(), &fakeResolver{}, "example.net", "auto")
+	if err == nil || err.Error() != "resolve example.net: no address" {
+		t.Fatalf("error = %v", err)
 	}
 }
 
