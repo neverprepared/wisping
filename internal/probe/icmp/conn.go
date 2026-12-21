@@ -65,6 +65,22 @@ type conn struct {
 	waiters map[waitKey]chan time.Time
 
 	sendLog limiter // send errors, per errno
+	readLog limiter // read errors, per errno
+}
+
+// Read errors back off from readBackoffMin, doubling up to readBackoffMax.
+const (
+	readBackoffMin = 10 * time.Millisecond
+	readBackoffMax = time.Second
+)
+
+// nextBackoff is the pause after a read error, given the previous pause (0
+// after a successful read).
+func nextBackoff(prev time.Duration) time.Duration {
+	if prev < readBackoffMin {
+		return readBackoffMin
+	}
+	return min(2*prev, readBackoffMax)
 }
 
 // open opens the socket for one family, unprivileged if possible, raw if not.
@@ -117,6 +133,7 @@ func open(v6 bool, token uint64) (*conn, error) {
 // readLoop runs until the socket is closed.
 func (c *conn) readLoop() {
 	buf := make([]byte, 1500)
+	var backoff time.Duration
 	for {
 		n, peer, err := c.pc.ReadFrom(buf)
 		at := time.Now() // as close to arrival as user space can get
@@ -124,8 +141,16 @@ func (c *conn) readLoop() {
 			if isClosed(err) {
 				return
 			}
+			// An error that repeats must not spin a core for the life of
+			// the process.
+			if ok, suppressed := c.readLog.allow(errKey(err), at); ok {
+				slog.Warn("ICMP read failed", "ipv6", c.v6, "err", err, "suppressed", suppressed)
+			}
+			backoff = nextBackoff(backoff)
+			time.Sleep(backoff)
 			continue
 		}
+		backoff = 0
 		src, ok := peerAddr(peer)
 		if !ok {
 			continue

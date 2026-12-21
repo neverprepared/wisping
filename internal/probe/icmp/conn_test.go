@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"syscall"
 	"testing"
 	"time"
@@ -205,4 +206,18 @@ func TestSettleJudgesByArrivalTime(t *testing.T) {
 			t.Fatal("a reply that arrived after the timeout was counted")
 		}
 	})
+}
+
+func TestNextBackoff(t *testing.T) {
+	var got []time.Duration
+	d := time.Duration(0)
+	for range 9 {
+		d = nextBackoff(d)
+		got = append(got, d)
+	}
+	ms := time.Millisecond
+	want := []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 320 * ms, 640 * ms, time.Second, time.Second}
+	if !slices.Equal(got, want) {
+		t.Errorf("backoff sequence = %v, want %v", got, want)
+	}
 }
