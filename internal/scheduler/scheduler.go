@@ -32,6 +32,12 @@ const (
 	// is missed: rounds never start late.
 	lateLimit = time.Second
 
+	// maxWait caps one timer wait. Timers run on the monotonic clock, which
+	// stops while the machine sleeps, so a runner that slept through a
+	// suspend would otherwise wait out what was left of its old timer, up to
+	// a whole interval, before looking at the wall clock again.
+	maxWait = 5 * time.Second
+
 	// jumpLimit is how far wall-clock and monotonic elapsed time may differ
 	// over a round before the round is discarded.
 	jumpLimit = 2 * time.Second
@@ -57,9 +63,10 @@ type Stats struct {
 	Running int // rounds in flight now
 
 	Stored        uint64 // rounds handed to the sink
+	Answered      uint64 // attempts in stored rounds that got an answer
 	SkippedBusy   uint64 // slots skipped: the target's previous round was still running
 	SkippedCap    uint64 // slots skipped: MaxRounds rounds were already running
-	Missed        uint64 // slots that had already passed when the scheduler woke
+	Missed        uint64 // slots that passed while the machine slept or the clock was stepped
 	Unmeasured    uint64 // rounds discarded: the probe could not measure
 	ClockJumps    uint64 // rounds discarded: the clock jumped or the machine slept
 	Cancelled     uint64 // rounds discarded: cut short by Stop
@@ -83,6 +90,7 @@ type Scheduler struct {
 	runners    map[string]*runner
 	busy       map[string]bool // target ID -> a round is in flight
 	unresolved map[string]bool // target ID -> its last resolution failed
+	capped     map[string]bool // target ID -> its last slot was skipped for the cap
 	stats      Stats           // counters only; the gauges are computed
 	running    int
 }
@@ -114,6 +122,7 @@ func New(opts Options) *Scheduler {
 		runners:    map[string]*runner{},
 		busy:       map[string]bool{},
 		unresolved: map[string]bool{},
+		capped:     map[string]bool{},
 	}
 }
 
@@ -151,6 +160,11 @@ func (s *Scheduler) Apply(snap *config.Snapshot) {
 	for id := range s.unresolved {
 		if _, ok := want[id]; !ok {
 			delete(s.unresolved, id)
+		}
+	}
+	for id := range s.capped {
+		if _, ok := want[id]; !ok {
+			delete(s.capped, id)
 		}
 	}
 
@@ -207,9 +221,10 @@ func (s *Scheduler) count(f func(*Stats)) {
 	s.mu.Unlock()
 }
 
-// run is one target's loop: sleep until the next slot, fire, repeat. The
-// slot is recomputed from the wall clock after every wake, so the phase
-// survives sleep and clock steps in either direction.
+// run is one target's loop: sleep until the next slot, fire, repeat. It
+// sleeps in steps of at most maxWait and looks at the wall clock after each,
+// so it notices within maxWait that the machine slept or the clock was
+// stepped, in either direction.
 func (s *Scheduler) run(ctx context.Context, t *config.Target, p probe.Probe) {
 	defer s.wg.Done()
 	interval := t.Settings.Interval
@@ -221,15 +236,16 @@ func (s *Scheduler) run(ctx context.Context, t *config.Target, p probe.Probe) {
 			if d <= 0 {
 				break
 			}
-			timer := time.NewTimer(d)
+			timer := time.NewTimer(min(d, maxWait))
 			select {
 			case <-ctx.Done():
 				timer.Stop()
 				return
 			case <-timer.C:
 			}
-			// The timer ran on the monotonic clock. If the wall clock was
-			// stepped back meanwhile, an earlier slot may now be next.
+			// If the wall clock was stepped back meanwhile, an earlier slot
+			// may now be next. If it went forward past the slot, the loop
+			// ends and the slot is found to be late below.
 			if next := NextSlot(s.now(), interval, offset); next.Before(slot) {
 				slot = next
 			}
@@ -238,8 +254,10 @@ func (s *Scheduler) run(ctx context.Context, t *config.Target, p probe.Probe) {
 			return
 		}
 		if late := s.now().Sub(slot); late > lateLimit {
-			s.count(func(st *Stats) { st.Missed++ })
-			slog.Debug("slot missed", "target", t.ID, "slot", slot, "late", late)
+			// This slot, and every later one that has also passed.
+			missed := 1 + uint64(late/interval)
+			s.count(func(st *Stats) { st.Missed += missed })
+			slog.Debug("slots missed", "target", t.ID, "first", slot, "late", late, "missed", missed)
 			continue
 		}
 		s.fire(t, p, slot)
@@ -257,14 +275,27 @@ func (s *Scheduler) fire(t *config.Target, p probe.Probe, slot time.Time) {
 		return
 	case s.running >= s.max:
 		s.stats.SkippedCap++
+		first := !s.capped[t.ID]
+		s.capped[t.ID] = true
 		s.mu.Unlock()
-		slog.Debug("slot skipped: too many rounds running", "target", t.ID, "slot", slot)
+		if first {
+			// Offsets are fixed and rounds take much the same time, so the
+			// target that finds the cap full at one slot tends to find it
+			// full at every slot. Say which target it is, once.
+			slog.Warn("target is being skipped: the cap on rounds running at once is reached; it may stay skipped while the load lasts",
+				"target", t.ID, "cap", s.max)
+		}
 		return
 	}
+	recovered := s.capped[t.ID]
+	delete(s.capped, t.ID)
 	s.busy[t.ID] = true
 	s.running++
 	s.wg.Add(1)
 	s.mu.Unlock()
+	if recovered {
+		slog.Info("target is no longer skipped for the cap", "target", t.ID)
+	}
 	go s.round(t, p, slot)
 }
 
@@ -302,6 +333,7 @@ func (s *Scheduler) round(t *config.Target, p probe.Probe, slot time.Time) {
 		})
 		s.count(func(st *Stats) {
 			st.Stored++
+			st.Answered += uint64(res.Sent - res.Lost)
 			if !resolved {
 				st.ResolveFailed++
 			}

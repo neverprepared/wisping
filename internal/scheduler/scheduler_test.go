@@ -163,7 +163,7 @@ func TestFiresOncePerSlotAndStampsTheSlot(t *testing.T) {
 		if r.Source != "local" || r.Sent != 3 || r.Lost != 0 || len(r.Timings) != 3 {
 			t.Fatalf("stored round %+v", r)
 		}
-		if st := s.Stats(); st.Stored != 5 || st.SkippedBusy+st.SkippedCap+st.Missed+st.ClockJumps+st.Unmeasured != 0 {
+		if st := s.Stats(); st.Stored != 5 || st.Answered != 15 || st.SkippedBusy+st.SkippedCap+st.Missed+st.ClockJumps+st.Unmeasured != 0 {
 			t.Fatalf("stats %+v", st)
 		}
 	})
@@ -177,11 +177,14 @@ func TestSkipsASlotWhileThePreviousRoundRuns(t *testing.T) {
 		all := slotsFrom(time.Now(), "a", interval, 6)
 
 		s.Apply(snap(tgt("a", interval)))
-		time.Sleep(60*time.Second + odd)
+		// Wherever the first slot falls in the first 10 s: rounds start at
+		// slots 0, 2, 4 and 6, and slots 1, 3 and 5 find one running. The
+		// round of slot 4 ends at most 65 s in, so it is stored; the round
+		// of slot 6 is still running at 70 s and is cancelled; slot 7 is
+		// later than 70 s.
+		time.Sleep(70*time.Second + odd)
 		s.Stop()
 
-		// Rounds start at slots 0, 2 and 4; slots 1, 3 and 5 find one running.
-		// The round of slot 4 ends at most 55 s in, so it is stored.
 		want := []int64{all[0], all[2], all[4]}
 		if got := c.times("a"); !equal(got, want) {
 			t.Fatalf("stored slots %v, want %v", got, want)
@@ -253,6 +256,109 @@ func TestDiscardsARoundAcrossAClockJump(t *testing.T) {
 			if (ts-off)%10 != 0 {
 				t.Fatalf("slot %d is off phase after the jump", ts)
 			}
+		}
+	})
+}
+
+// TestClockJumpLimit moves the wall clock during a round and stops as soon
+// as the round is over, so the only question is whether it was stored.
+func TestClockJumpLimit(t *testing.T) {
+	cases := []struct {
+		name   string
+		jump   time.Duration
+		stored bool
+	}{
+		{"2.5 s forward is a jump", 2500 * time.Millisecond, false},
+		{"2.5 s back is a jump", -2500 * time.Millisecond, false},
+		{"1.5 s forward is not", 1500 * time.Millisecond, true},
+		{"1.5 s back is not", -1500 * time.Millisecond, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				const interval = 10 * time.Second
+				var skew atomic.Int64
+				p, col := &fakeProbe{dur: time.Second}, &collector{}
+				p.during = func(int) { skew.Store(int64(c.jump)) }
+				s := newSched(p, col)
+				s.now = func() time.Time { return time.Now().Round(0).Add(time.Duration(skew.Load())) }
+				first := NextSlot(time.Now(), interval, Offset("a", interval))
+
+				s.Apply(snap(tgt("a", interval)))
+				time.Sleep(time.Until(first) + time.Second + 100*time.Millisecond)
+				s.Stop()
+
+				st := s.Stats()
+				if c.stored && (st.Stored != 1 || st.ClockJumps != 0 || len(col.times("a")) != 1) {
+					t.Fatalf("stats %+v: the round should have been stored", st)
+				}
+				if !c.stored && (st.Stored != 0 || st.ClockJumps != 1) {
+					t.Fatalf("stats %+v: the round should have been discarded as a clock jump", st)
+				}
+			})
+		})
+	}
+}
+
+// TestNoticesASleepWithinMaxWait puts the machine to sleep for 65 minutes
+// while a target with a 5 minute interval waits for its slot. The timer the
+// runner was sleeping on does not advance during the sleep, so without the
+// maxWait recheck it would fire up to a whole interval after the wake, and
+// the slot that came up meanwhile would be lost and uncounted.
+func TestNoticesASleepWithinMaxWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 5 * time.Minute
+		const asleep = 13 * interval
+		var skew atomic.Int64
+		p, c := &fakeProbe{dur: time.Second}, &collector{}
+		s := newSched(p, c)
+		s.now = func() time.Time { return time.Now().Round(0).Add(time.Duration(skew.Load())) }
+		first := NextSlot(time.Now(), interval, Offset("a", interval))
+		if time.Until(first) <= 2*maxWait {
+			t.Fatalf("the first slot is only %v away; this test needs a target whose slot is further off", time.Until(first))
+		}
+
+		s.Apply(snap(tgt("a", interval)))
+		synctest.Wait() // the runner is asleep, waiting for first
+		skew.Store(int64(asleep))
+		// On waking, 13 slots have passed: first and the 12 after it. The
+		// next one, first+asleep, is still ahead and must be run on time.
+		time.Sleep(time.Until(first) + time.Second + odd)
+		s.Stop()
+
+		if got, want := c.times("a"), []int64{first.Add(asleep).Unix()}; !equal(got, want) {
+			t.Fatalf("stored slots %v, want %v: the first slot after waking was not run", got, want)
+		}
+		if st := s.Stats(); st.Missed != 13 || st.ClockJumps != 0 {
+			t.Fatalf("stats %+v, want 13 missed slots", st)
+		}
+	})
+}
+
+func TestStartsAHalfSecondLate(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const interval = 10 * time.Second
+		var skew atomic.Int64
+		p, c := &fakeProbe{dur: time.Second}, &collector{}
+		s := newSched(p, c)
+		s.now = func() time.Time { return time.Now().Round(0).Add(time.Duration(skew.Load())) }
+		// The second slot, so that there is always room before it.
+		slot := NextSlot(time.Now(), interval, Offset("a", interval)).Add(interval)
+
+		s.Apply(snap(tgt("a", interval)))
+		// During the runner's last wait before the slot, the wall clock
+		// steps half a second forward: it wakes 0.5 s late, inside the limit.
+		time.Sleep(time.Until(slot) - time.Second)
+		skew.Store(int64(500 * time.Millisecond))
+		time.Sleep(3 * time.Second)
+		s.Stop()
+
+		got := c.times("a")
+		if len(got) != 2 || got[1] != slot.Unix() {
+			t.Fatalf("stored slots %v, want two, the second being %d started half a second late", got, slot.Unix())
+		}
+		if st := s.Stats(); st.Missed != 0 || st.ClockJumps != 0 {
+			t.Fatalf("stats %+v", st)
 		}
 	})
 }
@@ -372,7 +478,7 @@ func TestUnresolvedNameIsStoredAsTotalLoss(t *testing.T) {
 				t.Fatalf("stored %+v, want 3 sent and 3 lost", r)
 			}
 		}
-		if st := s.Stats(); st.ResolveFailed != st.Stored {
+		if st := s.Stats(); st.ResolveFailed != st.Stored || st.Answered != 0 {
 			t.Fatalf("stats %+v", st)
 		}
 	})
