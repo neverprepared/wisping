@@ -30,7 +30,10 @@ A minimal `wisping.yaml`:
         probe: icmp
         host: 192.168.1.1
 
-`serve` never needs root. It rereads the config file when it changes, and on
+`serve` does not need to run as root. On Linux it pings through an
+unprivileged socket where the `net.ipv4.ping_group_range` setting allows, and
+otherwise needs the `CAP_NET_RAW` capability, which the systemd unit below
+grants. It rereads the config file when it changes, and on
 `SIGHUP`; a file with a mistake in it is reported and the previous
 configuration stays in use. `SIGTERM` or Ctrl-C writes what is pending and
 exits.

@@ -4,7 +4,8 @@
 #
 # Runs the built binary under the packaged systemd unit, once in each ICMP
 # socket mode, and fails unless the service ran as a non-root user, opened
-# the expected kind of socket, reloaded its config and stored rounds.
+# the expected kind of socket, reloaded its config, and stored rounds in
+# which pings were answered.
 #
 # For CI and throwaway machines only. It uses sudo, overwrites
 # /usr/local/bin/wisping, /etc/wisping and the wisping unit, changes
@@ -21,7 +22,7 @@ saved_range=$(sysctl -n net.ipv4.ping_group_range | tr '\t' ' ')
 cleanup() {
   sudo systemctl stop wisping 2>/dev/null || true
   sudo rm -f /etc/systemd/system/wisping.service /usr/local/bin/wisping
-  sudo rm -rf /etc/wisping
+  sudo rm -rf /etc/wisping /var/lib/private/wisping /var/lib/wisping
   sudo systemctl daemon-reload
   sudo sysctl -q -w net.ipv4.ping_group_range="$saved_range"
 }
@@ -63,6 +64,7 @@ check() {
   sudo systemctl reload wisping
   sleep 1
   sudo systemctl stop wisping
+  sudo journalctl --sync # the last lines may not have reached the journal yet
 
   log=$(sudo journalctl _SYSTEMD_INVOCATION_ID="$run" --no-pager -o cat)
   echo "$log"
@@ -73,6 +75,9 @@ check() {
   grep -q "opened ICMP socket.*mode=$mode" <<<"$log" || { echo "FAIL: no $mode socket was opened" >&2; return 1; }
   grep -q "config reloaded" <<<"$log" || { echo "FAIL: reload did nothing" >&2; return 1; }
   grep -Eq "wisping stopped.* stored=[1-9]" <<<"$log" || { echo "FAIL: no rounds were stored" >&2; return 1; }
+  # A round is stored even when every ping in it was lost, so stored rounds
+  # alone do not show that pinging works.
+  grep -Eq "wisping stopped.* answered=[1-9]" <<<"$log" || { echo "FAIL: no ping was answered" >&2; return 1; }
   echo "ok: ran as $user with a $mode socket"
 }
 
