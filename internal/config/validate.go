@@ -4,6 +4,8 @@
 package config
 
 import (
+	"fmt"
+	"net/netip"
 	"net/url"
 	"regexp"
 	"slices"
@@ -39,6 +41,20 @@ var rcodes = []string{"NOERROR", "FORMERR", "SERVFAIL", "NXDOMAIN", "NOTIMP", "R
 var queryTypes = []string{"A", "AAAA", "CNAME", "MX", "NS", "PTR", "SOA", "SRV", "TXT"}
 
 var rendererRe = regexp.MustCompile(`^[a-z0-9-]+$`)
+
+// IsUnicast reports whether a is an address of one host: not multicast, not
+// unspecified and not the IPv4 limited broadcast. A probe to anything else
+// would measure something other than a target.
+func IsUnicast(a netip.Addr) bool {
+	a = a.Unmap()
+	return a.IsValid() && !a.IsMulticast() && !a.IsUnspecified() &&
+		a != netip.AddrFrom4([4]byte{255, 255, 255, 255})
+}
+
+// NotUnicastError is the error for an address that IsUnicast rejects.
+func NotUnicastError(a netip.Addr) string {
+	return fmt.Sprintf("%s is not a unicast address", a.Unmap())
+}
 
 // WorstCaseRound is the longest a round for this target can take: name
 // resolution, then pings sent Spacing apart, then the last one timing out.
@@ -146,6 +162,13 @@ func (p *parser) validateTarget(t *Target) {
 	}
 	if !rendererRe.MatchString(s.Renderer) {
 		p.errf("%s: renderer: must be lower-case letters, digits and hyphens", t.ID)
+	}
+
+	// A host name is checked when it resolves, before each round.
+	if t.Probe == "icmp" || t.Probe == "tcp" {
+		if a, err := netip.ParseAddr(t.Host); err == nil && !IsUnicast(a) {
+			p.errf("%s: host: %s", t.ID, NotUnicastError(a))
+		}
 	}
 
 	switch t.Probe {

@@ -287,8 +287,11 @@ type Probe interface {
 type Result struct {
     Sent, Lost int
     Timings    []time.Duration // successful attempts only
+    Unmeasured bool            // the round did not measure the network; do not store it
 }
 ```
+
+A probe never returns an error. An attempt that fails is a lost attempt. A round that could not measure the network at all, because the probe has no socket or the round was cut short, is returned with `Unmeasured` set; the scheduler discards it, leaving a gap, and counts it on the health endpoint.
 
 ### Pacing
 
@@ -341,8 +344,11 @@ interval.
   echo ID is checked on raw and macOS sockets and ignored on Linux datagram
   sockets, where the kernel rewrites it. Sequence numbers run continuously per
   socket and are never restarted per round. A second reply for the same key is
-  ignored. The Linux behaviour is confirmed on a Linux host before the matcher
-  is written; the reviewers verified only macOS.
+  ignored. Both behaviours were confirmed by experiment on 2026-12-21: on
+  Linux (kernel 7.2, in a container) the kernel rewrites the ID to the
+  socket's local port and delivers a reply only to the socket that sent the
+  request; on macOS the ID is preserved and every ICMP datagram socket sees
+  every reply.
 - Payload is 56 bytes including the token.
 - Timestamps are taken in user space. A test compares against the system
   `ping` to a LAN target **under load** (300 targets, writer active); kernel

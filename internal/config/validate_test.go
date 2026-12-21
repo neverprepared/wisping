@@ -78,6 +78,21 @@ func TestValidationErrors(t *testing.T) {
 		"unknown query type": {
 			"targets:\n  x:\n    probe: dns\n    resolver: 192.0.2.53\n    query: example.com\n    query_type: ZZZ\n",
 			"x: query_type: unsupported record type"},
+		"multicast icmp host": {
+			"targets:\n  gw:\n    probe: icmp\n    host: 224.0.0.1\n",
+			"gw: host: 224.0.0.1 is not a unicast address"},
+		"broadcast icmp host": {
+			"targets:\n  gw:\n    probe: icmp\n    host: 255.255.255.255\n",
+			"gw: host: 255.255.255.255 is not a unicast address"},
+		"unspecified icmp host": {
+			"targets:\n  gw:\n    probe: icmp\n    host: 0.0.0.0\n",
+			"gw: host: 0.0.0.0 is not a unicast address"},
+		"IPv6 multicast tcp host": {
+			"targets:\n  x:\n    probe: tcp\n    host: ff02::1\n    port: 80\n",
+			"x: host: ff02::1 is not a unicast address"},
+		"unspecified IPv6 tcp host": {
+			"targets:\n  x:\n    probe: tcp\n    host: \"::\"\n    port: 80\n",
+			"x: host: :: is not a unicast address"},
 		"raw retention too short": {
 			"storage:\n  retention:\n    raw: 12h\n" + icmp(""),
 			"storage.retention.raw: must be at least 1d"},
