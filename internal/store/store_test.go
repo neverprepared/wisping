@@ -5,7 +5,10 @@ package store
 
 import (
 	"context"
+	"fmt"
+	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -194,6 +197,24 @@ func TestDataFilesArePrivate(t *testing.T) {
 		}
 		if mode := fi.Mode().Perm(); mode&0o077 != 0 {
 			t.Errorf("%s has mode %v, want no group or other access", name, mode)
+		}
+	}
+}
+
+// migrate numbers migrations by their position in the sorted glob, so the
+// names must agree with that position or a gap would silently renumber.
+func TestMigrationNamesMatchVersions(t *testing.T) {
+	names, err := fs.Glob(migrationFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(names) == 0 {
+		t.Fatal("no migrations embedded")
+	}
+	sort.Strings(names)
+	for i, name := range names {
+		if want := fmt.Sprintf("%04d_", i+1); !strings.HasPrefix(path.Base(name), want) {
+			t.Errorf("migration %d is %s, want a name starting %q", i+1, name, want)
 		}
 	}
 }
