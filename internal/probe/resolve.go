@@ -29,7 +29,18 @@ type Resolver interface {
 // other IPv4 failure fails the resolve rather than silently moving a
 // dual-stack target to IPv6 for one round. Both lookups share one
 // config.ResolveTimeout budget.
+//
+// The chosen address must be unicast (config.IsUnicast); a literal or a name
+// that yields a multicast, broadcast or unspecified address fails.
 func Resolve(ctx context.Context, r Resolver, host, family string) (netip.Addr, error) {
+	a, err := resolve(ctx, r, host, family)
+	if err == nil && !config.IsUnicast(a) {
+		return netip.Addr{}, fmt.Errorf("resolve %s: %s", host, config.NotUnicastError(a))
+	}
+	return a, err
+}
+
+func resolve(ctx context.Context, r Resolver, host, family string) (netip.Addr, error) {
 	switch family {
 	case "auto", "ipv4", "ipv6":
 	default:

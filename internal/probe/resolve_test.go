@@ -176,3 +176,35 @@ func TestSettingsFor(t *testing.T) {
 		t.Fatalf("SettingsFor = %+v, want %+v", got, want)
 	}
 }
+
+// A broadcast, multicast or unspecified address is not one host, and a probe
+// to it would measure something other than a target.
+func TestResolveRejectsNonUnicast(t *testing.T) {
+	cases := []struct {
+		name, host, family string
+		addrs              []string
+		bad                string
+	}{
+		{"multicast literal", "224.0.0.1", "auto", nil, "224.0.0.1"},
+		{"limited broadcast literal", "255.255.255.255", "auto", nil, "255.255.255.255"},
+		{"mapped broadcast literal", "::ffff:255.255.255.255", "auto", nil, "255.255.255.255"},
+		{"unspecified IPv4 literal", "0.0.0.0", "ipv4", nil, "0.0.0.0"},
+		{"IPv6 multicast literal", "ff02::1", "ipv6", nil, "ff02::1"},
+		{"unspecified IPv6 literal", "::", "auto", nil, "::"},
+		{"name resolving to multicast", "example.net", "auto", []string{"224.0.0.1"}, "224.0.0.1"},
+		{"name resolving to mapped broadcast", "example.net", "ipv4", []string{"::ffff:255.255.255.255"}, "255.255.255.255"},
+		{"name resolving to IPv6 multicast", "example.net", "ipv6", []string{"ff05::2"}, "ff05::2"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := Resolve(context.Background(), &fakeResolver{addrs: c.addrs}, c.host, c.family)
+			if err == nil {
+				t.Fatalf("Resolve = %s, want an error", got)
+			}
+			want := "resolve " + c.host + ": " + c.bad + " is not a unicast address"
+			if err.Error() != want {
+				t.Fatalf("error = %q, want %q", err, want)
+			}
+		})
+	}
+}
