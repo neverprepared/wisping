@@ -60,6 +60,10 @@ func Open(dir string, opts Options) (*Store, error) {
 		opts.FlushRows = 100
 	}
 
+	dir, err := filepath.Abs(dir)
+	if err != nil {
+		return nil, fmt.Errorf("store: %w", err)
+	}
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return nil, fmt.Errorf("store: %w", err)
 	}
@@ -98,7 +102,7 @@ func Open(dir string, opts Options) (*Store, error) {
 }
 
 // dsn builds the connection string. auto_vacuum comes first because SQLite
-// only honours it before the first table is created.
+// only honours it before the first table is created. dbPath must be absolute.
 func dsn(dbPath string, readOnly bool) string {
 	q := url.Values{}
 	q.Add("_pragma", "auto_vacuum(INCREMENTAL)")
@@ -109,7 +113,9 @@ func dsn(dbPath string, readOnly bool) string {
 	if readOnly {
 		q.Add("_pragma", "query_only(1)")
 	}
-	return "file:" + dbPath + "?" + q.Encode()
+	// The path goes through url.URL so characters such as # ? and % are
+	// percent-encoded rather than read as URI syntax.
+	return (&url.URL{Scheme: "file", Path: dbPath, RawQuery: q.Encode()}).String()
 }
 
 // migrate applies every embedded migration newer than the database's

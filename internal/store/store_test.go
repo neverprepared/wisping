@@ -5,6 +5,8 @@ package store
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"testing"
@@ -122,5 +124,45 @@ func TestNewerSchemaIsRefused(t *testing.T) {
 	_, err = Open(dir, noWriter)
 	if err == nil || !strings.Contains(err.Error(), "newer than this binary supports") {
 		t.Fatalf("Open error = %v", err)
+	}
+}
+
+func TestAwkwardDirectoryName(t *testing.T) {
+	parent := t.TempDir()
+	dir := filepath.Join(parent, "a#b?c d%41")
+	s, err := Open(dir, noWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.wdb.Exec(`INSERT INTO series (target, source) VALUES ('gw', 'local')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := os.Stat(filepath.Join(dir, "wisping.db")); err != nil {
+		t.Fatalf("wisping.db not inside the data directory: %v", err)
+	}
+	entries, err := os.ReadDir(parent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "a#b?c d%41" {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("parent directory entries = %q, want only the data directory", names)
+	}
+
+	s, err = Open(dir, noWriter)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer s.Close()
+	var n int
+	if err := s.rdb.QueryRow(`SELECT count(*) FROM series`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("series rows after reopen = %d, err %v", n, err)
 	}
 }
