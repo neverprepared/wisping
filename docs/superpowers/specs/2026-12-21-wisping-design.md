@@ -260,13 +260,21 @@ This is documented behaviour.
 
 ### Sizing
 
-Measured on 2026-12-21 with `TestSizing` (5 synthetic targets, 20 pings every
-60 seconds, default retention, log-normal latencies around 20 ms): per target,
-raw 4.63 MB, medium 7.83 MB, long 5.21 MB, total 17.67 MB; about 1.77 GB for
-100 targets. Histogram blobs average 112 bytes in the medium tier and 195 bytes
-in the long tier. Real links with wider latency spread will produce larger
-histograms. This exceeds the 160-byte threshold, so the histogram encoding is
-to be revisited before the rollup job is built.
+Measured on 2026-12-21 with `TestSizing`: 5 synthetic targets, 20 pings every
+60 seconds, default retention. Latencies are log-normal around 20 ms, with 1%
+of samples ten times slower. A histogram blob costs about 2 bytes per occupied
+bucket, so its size follows the spread of latencies pooled into the bucket,
+not the number of samples.
+
+| Jitter (log-normal sigma) | Raw | Medium | Long | Total per target | 100 targets | Medium blob | Long blob |
+|---|---|---|---|---|---|---|---|
+| 0.25 (noisy link) | 4.63 MB | 7.83 MB | 5.21 MB | 17.67 MB | 1.77 GB | 112 B | 195 B |
+| 0.05 (stable link) | 4.63 MB | 3.17 MB | 2.09 MB | 9.90 MB | 0.99 GB | 33 B | 64 B |
+
+Real links fall between and beyond these: a stable link stays near the second
+row, while two hours of drifting or heavy-tailed latency can exceed the first.
+The noisy-link case exceeds the 160-byte threshold in the long tier, so the
+histogram encoding is to be revisited before the rollup job is built.
 
 ## 4. Probes
 

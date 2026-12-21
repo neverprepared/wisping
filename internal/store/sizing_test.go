@@ -10,6 +10,7 @@ import (
 	"math/rand"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 	"time"
 
@@ -19,8 +20,8 @@ import (
 
 // sample draws a latency in microseconds: log-normal around 20 ms, with one
 // attempt in a hundred ten times slower, as a congested link behaves.
-func sample(rng *rand.Rand) uint32 {
-	v := math.Exp(rng.NormFloat64()*0.25 + math.Log(20_000))
+func sample(rng *rand.Rand, sigma float64) uint32 {
+	v := math.Exp(rng.NormFloat64()*sigma + math.Log(20_000))
 	if rng.Intn(100) == 0 {
 		v *= 10
 	}
@@ -31,9 +32,19 @@ func sample(rng *rand.Rand) uint32 {
 // several hundred thousand rows, so it only runs when asked:
 //
 //	WISPING_SIZING=1 go test ./internal/store/ -run TestSizing -v -timeout 30m
+//
+// WISPING_SIZING_SIGMA sets the log-normal sigma (default 0.25).
 func TestSizing(t *testing.T) {
 	if os.Getenv("WISPING_SIZING") == "" {
 		t.Skip("set WISPING_SIZING=1 to run the size measurement")
+	}
+	sigma := 0.25
+	if v := os.Getenv("WISPING_SIZING_SIGMA"); v != "" {
+		f, err := strconv.ParseFloat(v, 64)
+		if err != nil || !(f > 0) {
+			t.Fatalf("WISPING_SIZING_SIGMA=%q must be a positive number", v)
+		}
+		sigma = f
 	}
 	const (
 		targets    = 5
@@ -57,7 +68,7 @@ func TestSizing(t *testing.T) {
 		for tg := 0; tg < targets; tg++ {
 			timings := make([]time.Duration, pings)
 			for i := range timings {
-				timings[i] = time.Duration(sample(rng)) * time.Microsecond
+				timings[i] = time.Duration(sample(rng, sigma)) * time.Microsecond
 			}
 			s.Put(round.Round{
 				Target: fmt.Sprintf("region-%d/host", tg), Source: "local",
@@ -73,6 +84,13 @@ func TestSizing(t *testing.T) {
 	if err := s.Flush(ctx); err != nil {
 		t.Fatal(err)
 	}
+	var rawRows int
+	if err := s.wdb.QueryRow(`SELECT count(*) FROM raw`).Scan(&rawRows); err != nil {
+		t.Fatal(err)
+	}
+	if rawRows != targets*rawRounds {
+		t.Fatalf("raw rows = %d, want %d", rawRows, targets*rawRounds)
+	}
 	rawBytes := dbSize(t, s, dir)
 
 	// Rollup tiers, with histograms built from the same distribution.
@@ -86,7 +104,7 @@ func TestSizing(t *testing.T) {
 				h := hist.New()
 				lo, hi := uint32(math.MaxUint32), uint32(0)
 				for i := 0; i < pooled; i++ {
-					v := sample(rng)
+					v := sample(rng, sigma)
 					h.Add(v)
 					lo, hi = min(lo, v), max(hi, v)
 				}
@@ -108,13 +126,19 @@ func TestSizing(t *testing.T) {
 	longBytes := total - rawBytes - mediumBytes
 
 	var avgMedium, avgLong float64
-	s.wdb.QueryRow(`SELECT avg(length(hist)) FROM rollup WHERE tier = 1`).Scan(&avgMedium)
-	s.wdb.QueryRow(`SELECT avg(length(hist)) FROM rollup WHERE tier = 2`).Scan(&avgLong)
-	s.Close()
+	if err := s.wdb.QueryRow(`SELECT avg(length(hist)) FROM rollup WHERE tier = 1`).Scan(&avgMedium); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.wdb.QueryRow(`SELECT avg(length(hist)) FROM rollup WHERE tier = 2`).Scan(&avgLong); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
 
 	mb := func(b int64) float64 { return float64(b) / targets / 1e6 }
-	t.Logf("per target: raw %.2f MB, medium %.2f MB, long %.2f MB, total %.2f MB",
-		mb(rawBytes), mb(mediumBytes), mb(longBytes), mb(total))
+	t.Logf("sigma %v: per target: raw %.2f MB, medium %.2f MB, long %.2f MB, total %.2f MB",
+		sigma, mb(rawBytes), mb(mediumBytes), mb(longBytes), mb(total))
 	t.Logf("100 targets: %.2f GB", float64(total)/targets*100/1e9)
 	t.Logf("average histogram blob: medium %.0f bytes, long %.0f bytes (revisit the encoding above 160)",
 		avgMedium, avgLong)
