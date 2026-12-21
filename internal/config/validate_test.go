@@ -36,6 +36,24 @@ func TestValidationErrors(t *testing.T) {
 		"round does not fit": {
 			icmp("    interval: 20s\n"),
 			"gw: a round can take up to 24s"},
+		"round overflows duration": {
+			icmp("    pings: 2600000\n    spacing: 1h\n"),
+			"gw: a round cannot fit the 1m0s interval (2600000 pings 1h0m0s apart, 3s timeout)"},
+		"spacing alone exceeds interval": {
+			icmp("    pings: 2\n    spacing: 2m\n"),
+			"gw: a round cannot fit the 1m0s interval"},
+		"timeout exceeds interval": {
+			icmp("    pings: 1\n    timeout: 2m\n"),
+			"gw: a round cannot fit the 1m0s interval"},
+		"empty host": {
+			"targets:\n  gw:\n    probe: icmp\n    host: \"\"\n",
+			`gw: "host" must not be empty`},
+		"null host": {
+			"targets:\n  gw:\n    probe: icmp\n    host:\n",
+			`gw: "host" must not be empty`},
+		"empty query": {
+			"targets:\n  x:\n    probe: dns\n    resolver: 192.0.2.53\n    query: \"\"\n",
+			`x: "query" must not be empty`},
 		"bad family": {
 			icmp("    family: ipx\n"),
 			`gw: family: must be auto, ipv4 or ipv6`},

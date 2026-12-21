@@ -46,6 +46,35 @@ func (t *Target) WorstCaseRound() time.Duration {
 	return ResolveTimeout + time.Duration(s.Pings-1)*s.Spacing + s.Timeout
 }
 
+// stringField returns the value of a string-valued target key.
+func (t *Target) stringField(key string) string {
+	switch key {
+	case "host":
+		return t.Host
+	case "resolver":
+		return t.Resolver
+	case "query":
+		return t.Query
+	case "url":
+		return t.URL
+	}
+	return ""
+}
+
+// roundCanFit reports whether a round could possibly fit the interval, using
+// comparisons that cannot overflow. It must pass before WorstCaseRound is
+// called, because that multiplies unbounded user values. Settings must already
+// be known to have Pings >= 1 and positive durations.
+func roundCanFit(s Settings) bool {
+	if s.Timeout > s.Interval {
+		return false
+	}
+	if s.Pings > 1 && s.Spacing > s.Interval {
+		return false
+	}
+	return int64(s.Pings-1) <= int64(s.Interval/s.Spacing)
+}
+
 func (p *parser) validate(snap *Snapshot) {
 	if snap.Retention.Raw < 24*time.Hour {
 		p.errf("storage.retention.raw: must be at least 1d")
@@ -75,6 +104,8 @@ func (p *parser) validateTarget(t *Target) {
 	for _, key := range probeRequired[t.Probe] {
 		if !t.set[key] {
 			p.errf("%s: the %s probe requires %q", t.ID, t.Probe, key)
+		} else if key != "port" && t.stringField(key) == "" {
+			p.errf("%s: %q must not be empty", t.ID, key)
 		}
 	}
 
@@ -93,6 +124,9 @@ func (p *parser) validateTarget(t *Target) {
 		p.errf("%s: interval: must be a whole number of seconds", t.ID)
 	case s.Interval > MaxInterval:
 		p.errf("%s: interval: may not exceed 10m", t.ID)
+	case sane && !roundCanFit(s):
+		p.errf("%s: a round cannot fit the %s interval (%d pings %s apart, %s timeout)",
+			t.ID, s.Interval, s.Pings, s.Spacing, s.Timeout)
 	case sane && t.WorstCaseRound() > s.Interval:
 		p.errf("%s: a round can take up to %s (%s name resolution, %d pings %s apart, %s timeout), which does not fit the %s interval",
 			t.ID, t.WorstCaseRound(), ResolveTimeout, s.Pings, s.Spacing, s.Timeout, s.Interval)
