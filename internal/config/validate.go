@@ -77,8 +77,17 @@ func roundCanFit(s Settings) bool {
 }
 
 func (p *parser) validate(snap *Snapshot) {
-	if snap.Retention.Raw < 24*time.Hour {
-		p.errf("storage.retention.raw: must be at least 1d")
+	for _, tier := range []struct {
+		name string
+		d    time.Duration
+	}{
+		{"raw", snap.Retention.Raw},
+		{"medium", snap.Retention.Medium},
+		{"long", snap.Retention.Long},
+	} {
+		if tier.d < 24*time.Hour {
+			p.errf("storage.retention.%s: must be at least 1d", tier.name)
+		}
 	}
 	for _, t := range snap.Targets {
 		p.validateTarget(t)

@@ -166,7 +166,7 @@ histogram of the pool. Lost attempts contribute to `lost` only. A bucket with
 total loss stores an empty histogram and null `min`/`max`; this is valid.
 
 Both rollup tiers are computed from raw rows, never from another rollup.
-Config validation rejects a raw retention shorter than one day.
+Config validation rejects a retention shorter than one day for any tier.
 
 ### Histogram encoding
 

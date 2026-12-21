@@ -118,3 +118,21 @@ func TestWorstCaseRound(t *testing.T) {
 func TestValidSampleStillParses(t *testing.T) {
 	mustParse(t, sample)
 }
+
+func TestRollupRetentionFloor(t *testing.T) {
+	for name, c := range map[string]struct{ yaml, want string }{
+		"medium zero": {"    medium: 0s\n", "storage.retention.medium: must be at least 1d"},
+		"long 1ms":    {"    long: 1ms\n", "storage.retention.long: must be at least 1d"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte("storage:\n  retention:\n" + c.yaml + icmp("")))
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error = %v\nwant it to contain %q", err, c.want)
+			}
+		})
+	}
+	snap := mustParse(t, "storage:\n  retention:\n    medium: 1d\n"+icmp(""))
+	if snap.Retention.Medium != 24*time.Hour {
+		t.Fatalf("medium retention = %v, want 24h", snap.Retention.Medium)
+	}
+}
