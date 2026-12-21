@@ -39,16 +39,34 @@ type Result struct {
 	Sent    int
 	Lost    int
 	Timings []time.Duration
+
+	// Unmeasured means the round did not measure the network: the probe
+	// could not send at all, or the round was cut short. Sent and Lost are
+	// still filled in, but the caller must not store the round; it leaves a
+	// gap instead of recording loss that did not happen on the network.
+	Unmeasured bool
 }
 
-// AllLost is the result of a round in which no attempt succeeded, including
-// one that could not start because the name did not resolve.
+// AllLost is the result of a round in which no attempt succeeded. It is
+// real, measured loss, and that includes a round that could not start
+// because the name did not resolve, which is deliberately recorded as loss.
+// Compare Unmeasured.
 func AllLost(pings int) Result {
 	return Result{Sent: pings, Lost: pings}
 }
 
+// Unmeasured is the result of a round the probe could not measure because of
+// a local inability, such as having no socket. Unlike AllLost it says
+// nothing about the target, and the caller does not store it.
+func Unmeasured(pings int) Result {
+	return Result{Sent: pings, Lost: pings, Unmeasured: true}
+}
+
 // Probe runs one round against one target. It never returns an error: an
-// attempt that fails for any reason is a lost attempt.
+// attempt that fails for any reason is a lost attempt. A round that could
+// not be measured at all (the probe cannot send, or ctx ended before every
+// attempt was settled) is reported with Unmeasured set, and the caller
+// discards it.
 //
 // Attempts are open loop: attempt k is sent at start + k*Spacing whether or
 // not earlier attempts have been answered, and each has its own deadline of

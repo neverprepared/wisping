@@ -19,8 +19,9 @@ import (
 // socket per address family, opened the first time a target of that family
 // is probed. It is safe for concurrent use.
 type Engine struct {
-	token   uint64        // random per process; marks our packets
-	counter atomic.Uint64 // one per attempt, never reused
+	token   uint64                                     // random per process; marks our packets
+	counter atomic.Uint64                              // one per attempt, never reused
+	openFn  func(v6 bool, token uint64) (*conn, error) // open; replaced in tests
 
 	mu     sync.Mutex
 	conns  [2]*conn // index 0 is IPv4, 1 is IPv6
@@ -35,7 +36,7 @@ func New() (*Engine, error) {
 	if _, err := rand.Read(b[:]); err != nil {
 		return nil, err
 	}
-	return &Engine{token: binary.BigEndian.Uint64(b[:])}, nil
+	return &Engine{token: binary.BigEndian.Uint64(b[:]), openFn: open}, nil
 }
 
 func family(v6 bool) int {
@@ -55,7 +56,7 @@ func (e *Engine) conn(v6 bool) (*conn, error) {
 	if e.conns[i] != nil {
 		return e.conns[i], nil
 	}
-	c, err := open(v6, e.token)
+	c, err := e.openFn(v6, e.token)
 	if err != nil {
 		if !e.warned[i] {
 			e.warned[i] = true
@@ -100,7 +101,8 @@ func (e *Engine) Close() {
 func (e *Engine) Round(ctx context.Context, t probe.ResolvedTarget, s probe.RoundSettings) probe.Result {
 	c, err := e.conn(t.Addr.Is6())
 	if err != nil {
-		return probe.AllLost(s.Pings)
+		// Our own fault, already logged: the target was not measured.
+		return probe.Unmeasured(s.Pings)
 	}
 
 	type outcome struct {
@@ -131,6 +133,8 @@ func (e *Engine) Round(ctx context.Context, t probe.ResolvedTarget, s probe.Roun
 			res.Lost++
 		}
 	}
+	// Attempts cut short by ctx were not lost on the network.
+	res.Unmeasured = ctx.Err() != nil
 	return res
 }
 

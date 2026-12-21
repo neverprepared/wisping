@@ -287,8 +287,11 @@ type Probe interface {
 type Result struct {
     Sent, Lost int
     Timings    []time.Duration // successful attempts only
+    Unmeasured bool            // the round did not measure the network; do not store it
 }
 ```
+
+A probe never returns an error. An attempt that fails is a lost attempt. A round that could not measure the network at all, because the probe has no socket or the round was cut short, is returned with `Unmeasured` set; the scheduler discards it, leaving a gap, and counts it on the health endpoint.
 
 ### Pacing
 

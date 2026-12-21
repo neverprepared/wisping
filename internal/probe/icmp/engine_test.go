@@ -5,6 +5,7 @@ package icmp
 
 import (
 	"context"
+	"errors"
 	"net/netip"
 	"os"
 	"sync"
@@ -40,6 +41,9 @@ func engine(t *testing.T, v6 bool) *Engine {
 
 func checkAllAnswered(t *testing.T, res probe.Result, pings int) {
 	t.Helper()
+	if res.Unmeasured {
+		t.Fatalf("result = %+v: a completed round is marked unmeasured", res)
+	}
 	if res.Sent != pings || res.Lost != 0 || len(res.Timings) != pings {
 		t.Fatalf("result = %+v; want %d sent, none lost", res, pings)
 	}
@@ -87,8 +91,8 @@ func TestRoundCountsSilenceAsLoss(t *testing.T) {
 	res := e.Round(context.Background(), target("192.0.2.1"),
 		probe.RoundSettings{Pings: 3, Spacing: 50 * time.Millisecond, Timeout: 300 * time.Millisecond})
 	elapsed := time.Since(start)
-	if res.Sent != 3 || res.Lost != 3 || len(res.Timings) != 0 {
-		t.Fatalf("result = %+v; want 3 sent, 3 lost", res)
+	if res.Sent != 3 || res.Lost != 3 || len(res.Timings) != 0 || res.Unmeasured {
+		t.Fatalf("result = %+v; want 3 sent, 3 lost, measured", res)
 	}
 	// Open loop: 2 gaps plus one timeout, about 400ms.
 	if elapsed > 800*time.Millisecond {
@@ -119,6 +123,43 @@ func TestRoundStopsWhenContextEnds(t *testing.T) {
 	}
 	if res.Sent != 10 || res.Lost != 10 {
 		t.Fatalf("result = %+v; want every attempt lost", res)
+	}
+	if !res.Unmeasured {
+		t.Fatalf("result = %+v; a round cut short by its context must be marked unmeasured", res)
+	}
+}
+
+// With no socket the probe cannot send, so the round says nothing about the
+// target: it must not look like a target losing every packet.
+func TestRoundWithoutSocketIsUnmeasured(t *testing.T) {
+	e, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	opens := 0
+	e.openFn = func(v6 bool, token uint64) (*conn, error) {
+		opens++
+		return nil, errors.New("no socket for this test")
+	}
+	s := probe.RoundSettings{Pings: 4, Spacing: time.Millisecond, Timeout: time.Second}
+	for range 2 {
+		res := e.Round(context.Background(), target("127.0.0.1"), s)
+		if !res.Unmeasured || res.Sent != 4 || res.Lost != 4 || len(res.Timings) != 0 {
+			t.Fatalf("result = %+v; want 4 sent, 4 lost, unmeasured", res)
+		}
+	}
+	if opens != 2 {
+		t.Errorf("socket opened %d times over two rounds; each round must retry", opens)
+	}
+	e.mu.Lock()
+	warned := e.warned[0]
+	e.mu.Unlock()
+	if !warned {
+		t.Error("the open failure was not recorded as logged")
+	}
+	if m := e.Mode(false); m != "" {
+		t.Errorf("Mode = %q with no socket, want empty", m)
 	}
 }
 
