@@ -63,6 +63,8 @@ type conn struct {
 	mu      sync.Mutex
 	seq     uint16 // last sequence number used; runs on across rounds
 	waiters map[waitKey]chan time.Time
+
+	sendLog limiter // send errors, per errno
 }
 
 // open opens the socket for one family, unprivileged if possible, raw if not.
@@ -200,6 +202,11 @@ func (c *conn) ping(ctx context.Context, dst netip.Addr, counter uint64, timeout
 
 	sent := time.Now() // immediately before the send syscall
 	if _, err := c.pc.WriteTo(packet, to); err != nil {
+		// Still a lost attempt, but logged, so a local fault (a firewall
+		// rule, IPv6 gone from the host) can be told from a dead target.
+		if ok, n := c.sendLog.allow(errKey(err), time.Now()); ok {
+			slog.Warn("ICMP send failed", "dst", dst, "ipv6", c.v6, "err", err, "suppressed", n)
+		}
 		return 0, false
 	}
 	timer := time.NewTimer(timeout)
