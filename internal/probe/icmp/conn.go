@@ -216,10 +216,27 @@ func (c *conn) ping(ctx context.Context, dst netip.Addr, counter uint64, timeout
 		rtt := at.Sub(sent)
 		return rtt, rtt <= timeout
 	case <-timer.C:
-		return 0, false
 	case <-ctx.Done():
+	}
+	return c.settle(key, ch, sent, timeout)
+}
+
+// settle decides an attempt whose timer fired or whose ctx ended. select
+// picks at random among ready cases, so a reply may be ready too: if deliver
+// has already removed the waiter, it has claimed a reply and sends its
+// arrival time on ch without blocking (ch is buffered), and that time decides
+// the attempt. Otherwise the waiter is removed here, so any later reply finds
+// nothing.
+func (c *conn) settle(key waitKey, ch chan time.Time, sent time.Time, timeout time.Duration) (time.Duration, bool) {
+	c.mu.Lock()
+	_, waiting := c.waiters[key]
+	delete(c.waiters, key)
+	c.mu.Unlock()
+	if waiting {
 		return 0, false
 	}
+	rtt := (<-ch).Sub(sent)
+	return rtt, rtt <= timeout
 }
 
 // socket is the operating-system socket under the ICMP wrapper.

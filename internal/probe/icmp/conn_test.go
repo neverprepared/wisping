@@ -161,3 +161,48 @@ func testReceiveBuffer(t *testing.T, v6 bool) {
 		t.Errorf("SO_RCVBUF = %d, want at least 64 KiB", size)
 	}
 }
+
+// When the timer (or ctx) and a reply are ready together, select picks at
+// random; a reply that arrived within the timeout must still count.
+func TestSettleJudgesByArrivalTime(t *testing.T) {
+	src := netip.MustParseAddr("192.0.2.1")
+	key := waitKey{src, 7, 70}
+	sent := time.Now()
+	timeout := time.Second
+
+	t.Run("no reply", func(t *testing.T) {
+		c := matcher(false)
+		ch := c.wait("192.0.2.1", 7, 70)
+		if _, ok := c.settle(key, ch, sent, timeout); ok {
+			t.Fatal("an attempt with no reply was counted as answered")
+		}
+		if len(c.waiters) != 0 {
+			t.Fatal("settle left the waiter registered")
+		}
+		// A reply after settling is late and matches nothing.
+		if c.deliver(src, reply{seq: 7, token: 0xfeed, counter: 70}, time.Now()) {
+			t.Fatal("a reply after settle was delivered")
+		}
+	})
+	t.Run("reply in time, claimed by deliver", func(t *testing.T) {
+		c := matcher(false)
+		ch := c.wait("192.0.2.1", 7, 70)
+		at := sent.Add(timeout - time.Millisecond)
+		if !c.deliver(src, reply{seq: 7, token: 0xfeed, counter: 70}, at) {
+			t.Fatal("deliver rejected the reply")
+		}
+		rtt, ok := c.settle(key, ch, sent, timeout)
+		if !ok || rtt != at.Sub(sent) {
+			t.Fatalf("settle = %v, %v; want %v, true", rtt, ok, at.Sub(sent))
+		}
+	})
+	t.Run("reply after the timeout, claimed by deliver", func(t *testing.T) {
+		c := matcher(false)
+		ch := c.wait("192.0.2.1", 7, 70)
+		at := sent.Add(timeout + time.Millisecond)
+		c.deliver(src, reply{seq: 7, token: 0xfeed, counter: 70}, at)
+		if _, ok := c.settle(key, ch, sent, timeout); ok {
+			t.Fatal("a reply that arrived after the timeout was counted")
+		}
+	})
+}
