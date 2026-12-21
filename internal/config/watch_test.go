@@ -166,3 +166,78 @@ func TestWatcherReloadsOnRequestEvenIfUnchanged(t *testing.T) {
 	reload <- struct{}{}
 	expectApplied(t, applied, 1)
 }
+
+// A file caught half-written must not be loaded: an empty or truncated file
+// is a valid config with fewer targets, and applying it would stop probing.
+func TestWatcherWaitsForTheFileToSettle(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wisping.yaml")
+	write := func(content string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(cfgWith("192.0.2.1"))
+	w := NewWatcher(path)
+	if _, err := w.Load(); err != nil {
+		t.Fatal(err)
+	}
+	if w.changed() {
+		t.Fatal("an untouched file is reported as changed")
+	}
+
+	write("") // the editor has truncated the file
+	if w.changed() {
+		t.Fatal("a file first seen changed at this check was reported ready to load")
+	}
+	write(cfgWith("192.0.2.1", "192.0.2.2")) // and now written it
+	if w.changed() {
+		t.Fatal("a file that changed again since the last check was reported ready to load")
+	}
+	if !w.changed() {
+		t.Fatal("a file that has stopped changing was not reported ready to load")
+	}
+	snap, err := w.Load()
+	if err != nil || len(snap.Targets) != 2 {
+		t.Fatalf("Load = %v, %v", snap, err)
+	}
+	if w.changed() {
+		t.Fatal("the file just loaded is reported as changed")
+	}
+}
+
+// A file that stays broken, or stays missing, is loaded once, not at every
+// check, so the error is logged once.
+func TestWatcherDoesNotRetryAFileThatHasNotChanged(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "wisping.yaml")
+	if err := os.WriteFile(path, []byte("targets:\n  a:\n    probe: nonsense\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	w := NewWatcher(path)
+	if _, err := w.Load(); err == nil {
+		t.Fatal("a bad file loaded")
+	}
+	for range 3 {
+		if w.changed() {
+			t.Fatal("a broken file that has not changed is to be loaded again")
+		}
+	}
+
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if w.changed() {
+		t.Fatal("a file that has just gone is reported ready at the first check")
+	}
+	if !w.changed() {
+		t.Fatal("a file that stays gone is not reported at the second check")
+	}
+	if _, err := w.Load(); err == nil {
+		t.Fatal("a missing file loaded")
+	}
+	for range 3 {
+		if w.changed() {
+			t.Fatal("a file that stays missing is to be loaded again")
+		}
+	}
+}

@@ -16,13 +16,18 @@ const DefaultWatchEvery = 2 * time.Second
 
 // Watcher loads a config file and reloads it when it changes. The file is
 // looked up by path on every check, so replacing it by rename, as editors
-// and deployment tools do, is seen like an edit in place. A file that fails
-// to load never replaces the snapshot in use.
+// and deployment tools do, is seen like an edit in place. A changed file is
+// loaded only once two checks in a row find it the same, so a file that is
+// still being written is left alone: a truncated file would otherwise load
+// as a valid config with fewer targets, or none. A file that fails to load
+// never replaces the snapshot in use.
 type Watcher struct {
 	path string
 
 	mu       sync.Mutex
 	seen     os.FileInfo // the file as it was when last read; nil if it was missing
+	pending  os.FileInfo // a changed file seen at the last check, not yet loaded
+	waiting  bool        // pending is set (it may be nil: the file is missing)
 	lastLoad time.Time
 	lastErr  string
 }
@@ -48,7 +53,7 @@ func (w *Watcher) Load() (*Snapshot, error) {
 
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.seen = info
+	w.seen, w.pending, w.waiting = info, nil, false
 	if err != nil {
 		w.lastErr = err.Error()
 		return nil, err
@@ -64,23 +69,42 @@ func (w *Watcher) Status() WatchStatus {
 	return WatchStatus{LastLoad: w.lastLoad, LastError: w.lastErr}
 }
 
-// changed reports whether the file differs from the one last read: another
-// file at the same path, another size or another modification time. An edit
-// that changes none of these within the timestamp resolution of the file
-// system is not seen; the reload channel of Run covers that case.
-func (w *Watcher) changed() bool {
-	info, err := os.Stat(w.path)
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if err != nil {
-		return w.seen != nil // it has just disappeared
+// sameFile reports whether two checks saw the same file: the same file at
+// the path, the same size and the same modification time. nil stands for a
+// missing file.
+func sameFile(a, b os.FileInfo) bool {
+	if a == nil || b == nil {
+		return a == nil && b == nil
 	}
-	return w.seen == nil || !os.SameFile(w.seen, info) ||
-		w.seen.Size() != info.Size() || !w.seen.ModTime().Equal(info.ModTime())
+	return os.SameFile(a, b) && a.Size() == b.Size() && a.ModTime().Equal(b.ModTime())
 }
 
-// Run checks the file every interval, and at once on each value received
-// from reload (wired to SIGHUP), until ctx ends. Each successful load is
+// changed reports whether the file should be loaded now: it differs from
+// the one last read, and it is the same as at the previous check, so it has
+// stopped changing. An edit that keeps the file's identity, size and
+// modification time, within the timestamp resolution of the file system, is
+// not seen; the reload channel of Run covers that case.
+func (w *Watcher) changed() bool {
+	info, err := os.Stat(w.path)
+	if err != nil {
+		info = nil
+	}
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if sameFile(w.seen, info) {
+		w.pending, w.waiting = nil, false
+		return false
+	}
+	if w.waiting && sameFile(w.pending, info) {
+		return true
+	}
+	w.pending, w.waiting = info, true
+	return false
+}
+
+// Run checks the file every interval and loads it once it has changed and
+// then stayed the same for one interval. A value received from reload
+// (wired to SIGHUP) loads it at once. Run returns when ctx ends. Each successful load is
 // passed to apply. A failed load is logged and the snapshot in use stays in
 // use. Run expects Load to have been called once already.
 func (w *Watcher) Run(ctx context.Context, every time.Duration, reload <-chan struct{}, apply func(*Snapshot)) {
