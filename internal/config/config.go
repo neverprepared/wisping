@@ -401,6 +401,3 @@ func asMapSlice(v any) (yaml.MapSlice, bool) {
 	}
 	return nil, false
 }
-
-// validate is replaced with the real rules in validate.go (Task 3).
-func (p *parser) validate(s *Snapshot) {}

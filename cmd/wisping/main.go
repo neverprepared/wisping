@@ -5,9 +5,12 @@
 package main
 
 import (
+	"flag"
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/neverprepared/wisping/internal/config"
 )
 
 // version is overridden at build time with -ldflags "-X main.version=...".
@@ -32,8 +35,34 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintln(stdout, "wisping", version)
 		return 0
+	case "check-config":
+		return checkConfig(args[1:], stdout, stderr)
 	default:
 		fmt.Fprintf(stderr, "unknown command %q\n%s\n", args[0], usage)
 		return 2
 	}
+}
+
+func checkConfig(args []string, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("check-config", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", "", "path to the config file")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *path == "" {
+		fmt.Fprintln(stderr, "check-config: --config is required")
+		return 2
+	}
+	snap, err := config.Load(*path)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	noun := "targets"
+	if len(snap.Targets) == 1 {
+		noun = "target"
+	}
+	fmt.Fprintf(stdout, "config ok: %d %s\n", len(snap.Targets), noun)
+	return 0
 }

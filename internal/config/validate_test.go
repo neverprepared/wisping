@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 The Wisping Authors
+
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+func icmp(extra string) string {
+	return "targets:\n  gw:\n    probe: icmp\n    host: 192.0.2.1\n" + extra
+}
+
+func TestValidationErrors(t *testing.T) {
+	cases := map[string]struct{ src, want string }{
+		"unknown probe": {
+			"targets:\n  x:\n    probe: carrier-pigeon\n",
+			`x: unknown probe "carrier-pigeon"`},
+		"missing required key": {
+			"targets:\n  x:\n    probe: tcp\n    host: 192.0.2.1\n",
+			`x: the tcp probe requires "port"`},
+		"key of another probe": {
+			icmp("    url: https://example.com/\n"),
+			`gw: "url" is not a setting of the icmp probe`},
+		"zero pings": {
+			icmp("    pings: 0\n"),
+			"gw: pings: must be at least 1"},
+		"interval not whole seconds": {
+			icmp("    interval: 1500ms\n    pings: 1\n    timeout: 500ms\n"),
+			"gw: interval: must be a whole number of seconds"},
+		"interval too long": {
+			icmp("    interval: 11m\n"),
+			"gw: interval: may not exceed 10m"},
+		"round does not fit": {
+			icmp("    interval: 20s\n"),
+			"gw: a round can take up to 24s"},
+		"bad family": {
+			icmp("    family: ipx\n"),
+			`gw: family: must be auto, ipv4 or ipv6`},
+		"bad renderer id": {
+			icmp("    renderer: \"Smoke Graph\"\n"),
+			`gw: renderer: must be lower-case letters, digits and hyphens`},
+		"port out of range": {
+			"targets:\n  x:\n    probe: tcp\n    host: 192.0.2.1\n    port: 70000\n",
+			"x: port: must be between 1 and 65535"},
+		"url without scheme": {
+			"targets:\n  x:\n    probe: http\n    url: example.com\n",
+			"x: url: must be an http or https URL"},
+		"unknown rcode": {
+			"targets:\n  x:\n    probe: dns\n    resolver: 192.0.2.53\n    query: example.com\n    expect_rcode: MAYBE\n",
+			"x: expect_rcode: unknown response code"},
+		"unknown query type": {
+			"targets:\n  x:\n    probe: dns\n    resolver: 192.0.2.53\n    query: example.com\n    query_type: ZZZ\n",
+			"x: query_type: unsupported record type"},
+		"raw retention too short": {
+			"storage:\n  retention:\n    raw: 12h\n" + icmp(""),
+			"storage.retention.raw: must be at least 1d"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(c.src))
+			if err == nil {
+				t.Fatal("Parse succeeded, want an error")
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error = %q\nwant it to contain %q", err, c.want)
+			}
+		})
+	}
+}
+
+func TestAllErrorsReported(t *testing.T) {
+	_, err := Parse([]byte(icmp("    pings: 0\n    family: ipx\n")))
+	if err == nil {
+		t.Fatal("Parse succeeded, want an error")
+	}
+	for _, want := range []string{"pings: must be at least 1", "family: must be"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q is missing %q", err, want)
+		}
+	}
+}
+
+func TestWorstCaseRound(t *testing.T) {
+	snap := mustParse(t, icmp(""))
+	// 2s resolution + 19 gaps of 1s + 3s timeout
+	if got := snap.Targets[0].WorstCaseRound(); got != 24*time.Second {
+		t.Fatalf("WorstCaseRound = %v, want 24s", got)
+	}
+}
+
+func TestValidSampleStillParses(t *testing.T) {
+	mustParse(t, sample)
+}
