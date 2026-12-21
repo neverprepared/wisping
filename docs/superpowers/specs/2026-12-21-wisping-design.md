@@ -1,10 +1,11 @@
-# smokeping-ng v1 design
+# Wisping v1 design
 
 Status: revision 2, 2026-12-21, after four design reviews
 (`docs/superpowers/reviews/2026-12-21-*.md`). No code exists yet.
 
-"smokeping-ng" is a working title. The name is already in use by other
-projects and must be replaced before any code is written (see section 15).
+The project is named **Wisping** (a wisp of smoke, plus ping). It was drafted
+under the working title "smokeping-ng", which earlier documents and the
+reviews use; that name was dropped because other projects already use it.
 
 ## 1. Purpose
 
@@ -80,11 +81,11 @@ Rules that hold across the system:
 ### Command line
 
 ```
-smokeping-ng serve --config <file> --data <dir> [--listen 127.0.0.1:8080] [--log-level info]
-smokeping-ng check-config --config <file>
-smokeping-ng backup --data <dir> --out <file>
-smokeping-ng licenses
-smokeping-ng version
+wisping serve --config <file> --data <dir> [--listen 127.0.0.1:8080] [--log-level info]
+wisping check-config --config <file>
+wisping backup --data <dir> --out <file>
+wisping licenses
+wisping version
 ```
 
 ## 3. Data model and storage
@@ -247,7 +248,7 @@ to 20 minutes, 720 columns; 1 year → long pooled to 12 hours, 730 columns.
 - **Migrations.** Embedded, applied at startup, each in a transaction, with
   progress logged. If the database schema is newer than the binary, the
   process refuses to start with a clear message.
-- **Backup.** `smokeping-ng backup` uses SQLite's online backup so a copy can
+- **Backup.** `wisping backup` uses SQLite's online backup so a copy can
   be taken while the service runs. Copying the file directly is unsafe and the
   documentation says so.
 
@@ -662,14 +663,14 @@ successful attempts only.
 - CI generates `THIRD_PARTY_NOTICES` from the same two sources, including the
   patent grants of `golang.org/x/*` and the extra licence files of the
   `modernc.org` modules. It is embedded in the binary, printed by
-  `smokeping-ng licenses`, linked from the About page, and included in every
+  `wisping licenses`, linked from the About page, and included in every
   release archive.
 - Every binary release has the exact source tarball attached.
 
 ## 11. Repository layout
 
 ```
-cmd/smokeping-ng/     entry point
+cmd/wisping/          entry point
 internal/config/      parse, validate, watch
 internal/scheduler/
 internal/probe/       icmp, tcp, dns, http
@@ -738,14 +739,19 @@ says so.
 
 ## 15. Open decisions
 
-Revision 2 was written on the designer's recommendations for these three. The
+Items 2 and 3 were written on the designer's recommendations. The
 owner has not yet confirmed them.
 
-1. **The name.** `smokeping-ng` is used by `github.com/base0x02/smokeping-ng`
-   (created 2026-11-01, the same pitch) and reportedly by an older
-   `carrotis/smokeping-ng`; upstream has its own `oetiker/smokeping-3.x`.
-   Recommendation: a distinct name without "smokeping" in it, chosen before
-   build step 1. No trademark register has been checked.
+1. **The name: decided, Wisping.** The working title was already used by
+   `github.com/base0x02/` and `github.com/carrotis/` projects of that name,
+   and upstream has its own `oetiker/smokeping-3.x`. Checked on 2026-12-21 for
+   "wisping": no package on npm, PyPI, crates.io or Homebrew; no Go package of
+   that name on pkg.go.dev; no Docker Hub account; one unrelated GitHub
+   repository (`sriaro/wisping`, a Windows maintenance tool, no stars). The
+   GitHub account name `wisping` is taken by an inactive user, so the project
+   cannot have an organisation of that exact name. `wisping.com` is registered
+   and parked; `.org`, `.net` and `.io` were unregistered. No trademark
+   register has been checked.
 2. **Fidelity of the smoke renderer.** Written as: upstream's drawing rules
    with the project's own palette.
 3. **Dependency licences.** Written as: strict allowlist for shipped code.
