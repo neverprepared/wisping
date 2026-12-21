@@ -99,7 +99,13 @@ func (e *Engine) Close() {
 
 // Round implements probe.Probe.
 func (e *Engine) Round(ctx context.Context, t probe.ResolvedTarget, s probe.RoundSettings) probe.Result {
-	c, err := e.conn(t.Addr.Is6())
+	// A 4-in-6 address goes to the IPv4 socket, where replies (whose source
+	// peerAddr unmaps) can match it.
+	addr := t.Addr.Unmap()
+	if !addr.IsValid() {
+		return probe.Unmeasured(s.Pings)
+	}
+	c, err := e.conn(addr.Is6())
 	if err != nil {
 		// Our own fault, already logged: the target was not measured.
 		return probe.Unmeasured(s.Pings)
@@ -119,7 +125,7 @@ func (e *Engine) Round(ctx context.Context, t probe.ResolvedTarget, s probe.Roun
 			if !sleepUntil(ctx, start.Add(time.Duration(k)*s.Spacing)) {
 				return
 			}
-			rtt, ok := c.ping(ctx, t.Addr, e.counter.Add(1), s.Timeout)
+			rtt, ok := c.ping(ctx, addr, e.counter.Add(1), s.Timeout)
 			outcomes[k] = outcome{rtt, ok}
 		}()
 	}

@@ -220,3 +220,32 @@ func TestRoundAfterCloseReopens(t *testing.T) {
 		probe.RoundSettings{Pings: 2, Spacing: time.Millisecond, Timeout: time.Second})
 	checkAllAnswered(t, res, 2)
 }
+
+// Resolve always unmaps, but Round is the public contract: a 4-in-6 target
+// must go to the IPv4 socket, where its replies can match.
+func TestRoundUnmapsTheTarget(t *testing.T) {
+	e := engine(t, false)
+	res := e.Round(context.Background(), target("::ffff:127.0.0.1"),
+		probe.RoundSettings{Pings: 3, Spacing: 10 * time.Millisecond, Timeout: time.Second})
+	checkAllAnswered(t, res, 3)
+	if m := e.Mode(true); m != "" {
+		t.Errorf("an IPv4-mapped target opened the IPv6 socket (Mode(true) = %q)", m)
+	}
+}
+
+func TestRoundWithInvalidAddressIsUnmeasured(t *testing.T) {
+	e, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	e.openFn = func(v6 bool, token uint64) (*conn, error) {
+		t.Error("a round with no address opened a socket")
+		return nil, errors.New("unexpected")
+	}
+	res := e.Round(context.Background(), probe.ResolvedTarget{},
+		probe.RoundSettings{Pings: 3, Spacing: time.Millisecond, Timeout: time.Second})
+	if !res.Unmeasured || res.Sent != 3 || res.Lost != 3 {
+		t.Fatalf("result = %+v; want 3 sent, 3 lost, unmeasured", res)
+	}
+}
