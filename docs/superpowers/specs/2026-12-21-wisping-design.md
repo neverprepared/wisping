@@ -758,7 +758,14 @@ owner has not yet confirmed them.
 
 Other assumptions:
 
-- The repository will be public on GitHub (affects CI runner choice).
+- The repository lives at `github.com/neverprepared/wisping` (decided), which
+  is also the Go module path.
+- Whether it is public or private is not yet decided, and it sets the CI
+  runners. Public: GitHub-hosted runners, which are free for public
+  repositories and keep pull requests from forks off the organisation's
+  persistent self-hosted machines. Private: the organisation's self-hosted
+  pool (`[self-hosted, Linux, X64]` and `[self-hosted, macOS, ARM64]`), since
+  hosted runners on its private repositories depend on billing state.
 - "Switch visualisation per probe" means a per-target default from config plus
   a per-target user override.
 - Whether attaching a source tarball fully satisfies the GPL's source
