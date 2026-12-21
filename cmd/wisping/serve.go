@@ -25,6 +25,9 @@ import (
 // or dropped since the last report.
 const reportEvery = time.Minute
 
+// watchEvery is how often the config file is checked. Tests change it.
+var watchEvery = config.DefaultWatchEvery
+
 // serve probes the configured targets and stores the results until ctx
 // ends. It returns the process exit code.
 func serve(ctx context.Context, args []string, stderr io.Writer) int {
@@ -45,6 +48,15 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "serve: --log-level: %q is not debug, info, warn or error\n", *logLevel)
 		return 2
 	}
+	// SIGHUP is taken over before anything slow happens and before anything
+	// is logged. Until it is, the signal kills the process, and a supervisor
+	// may send it as soon as it sees the process or its first log line.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	prevLogger := slog.Default()
+	defer slog.SetDefault(prevLogger)
 	slog.SetDefault(slog.New(slog.NewTextHandler(stderr, &slog.HandlerOptions{Level: level})))
 
 	watcher := config.NewWatcher(*cfgPath)
@@ -68,13 +80,9 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		Probes: map[string]probe.Probe{"icmp": engine},
 		Sink:   st,
 	})
-	// SIGHUP is taken over before anything is logged, so that a supervisor
-	// which waits for the first log line cannot send it too early.
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
 	sched.Apply(snap)
-	slog.Info("wisping started", "version", version, "config", *cfgPath, "data", *dataDir, "targets", len(snap.Targets))
+	slog.Info("wisping started", "version", version, "config", *cfgPath, "data", *dataDir,
+		"targets", len(snap.Targets), "probed", sched.Stats().Targets)
 
 	reload := make(chan struct{})
 	bg, stopBg := context.WithCancel(ctx)
@@ -96,7 +104,7 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 	}()
 	go func() {
 		defer func() { done <- struct{}{} }()
-		watcher.Run(bg, config.DefaultWatchEvery, reload, sched.Apply)
+		watcher.Run(bg, watchEvery, reload, sched.Apply)
 	}()
 	go func() {
 		defer func() { done <- struct{}{} }()
@@ -118,9 +126,11 @@ func serve(ctx context.Context, args []string, stderr io.Writer) int {
 		slog.Error("closing the store failed", "err", err)
 		code = 1
 	}
-	ss := sched.Stats()
-	slog.Info("wisping stopped", "stored", ss.Stored, "skipped", ss.SkippedBusy+ss.SkippedCap+ss.Missed,
-		"discarded", ss.Unmeasured+ss.ClockJumps+ss.Cancelled, "dropped", st.Stats().Dropped)
+	// Rounds cut short by this shutdown are not counted as discarded: they
+	// are how every stop looks, not a fault.
+	ss, sts := sched.Stats(), st.Stats()
+	slog.Info("wisping stopped", "stored", ss.Stored, "answered", ss.Answered, "skipped", ss.SkippedBusy+ss.SkippedCap+ss.Missed,
+		"discarded", ss.Unmeasured+ss.ClockJumps, "dropped", sts.Dropped+sts.Rejected)
 	return code
 }
 

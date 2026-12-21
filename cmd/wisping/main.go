@@ -44,6 +44,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "serve":
 		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
+		// Once the first signal has started the shutdown, give the signals
+		// back their default action, so a second one ends a shutdown that
+		// has hung.
+		go func() {
+			<-ctx.Done()
+			stop()
+		}()
 		return serve(ctx, args[1:], stderr)
 	case "check-config":
 		return checkConfig(args[1:], stdout, stderr)

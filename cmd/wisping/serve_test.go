@@ -18,6 +18,7 @@ import (
 
 	_ "modernc.org/sqlite"
 
+	"github.com/neverprepared/wisping/internal/config"
 	"github.com/neverprepared/wisping/internal/probe"
 	"github.com/neverprepared/wisping/internal/probe/icmp"
 	"github.com/neverprepared/wisping/internal/scheduler"
@@ -134,6 +135,9 @@ const serveTarget = `
 // stopped and the database must hold a round for each.
 func TestServeProbesStoresAndReloads(t *testing.T) {
 	requireICMP(t)
+	// With the file check out of the way, only SIGHUP can cause the reload.
+	watchEvery = time.Hour
+	t.Cleanup(func() { watchEvery = config.DefaultWatchEvery })
 	cfg := writeConfig(t, "targets:\n  first:"+serveTarget)
 	data := t.TempDir()
 	log := &syncBuffer{}
@@ -207,5 +211,36 @@ func TestLossAttrs(t *testing.T) {
 	}
 	if quiet := lossAttrs(cur, cur, store.Stats{}, store.Stats{}); len(quiet) != 0 {
 		t.Fatalf("lossAttrs with nothing new = %v", quiet)
+	}
+}
+
+// TestServeTakesSIGHUPBeforeItLogs sends SIGHUP the moment the first log
+// line appears, on a fresh data directory, where that line comes from the
+// database migration. If serve had not taken the signal over by then, the
+// signal's default action would kill this test process.
+func TestServeTakesSIGHUPBeforeItLogs(t *testing.T) {
+	cfg := writeConfig(t, "targets:\n  first:"+serveTarget)
+	log := &syncBuffer{}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	exit := make(chan int, 1)
+	go func() { exit <- serve(ctx, []string{"--config", cfg, "--data", t.TempDir()}, log) }()
+
+	waitForLog(t, log, "level=")
+	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
+		t.Fatal(err)
+	}
+	waitForLog(t, log, "config reloaded")
+	cancel()
+	select {
+	case code := <-exit:
+		if code != 0 {
+			t.Fatalf("exit code = %d\n%s", code, log.String())
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatalf("serve did not stop\n%s", log.String())
+	}
+	if strings.Contains(log.String(), "discarded=1") {
+		t.Fatalf("a round cut short by the shutdown was reported as discarded:\n%s", log.String())
 	}
 }
