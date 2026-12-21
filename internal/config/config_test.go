@@ -1,0 +1,195 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 The Wisping Authors
+
+package config
+
+import (
+	"strings"
+	"testing"
+	"time"
+)
+
+const sample = `
+server:
+  allowed_hosts: [monitor.example.net]
+defaults:
+  interval: 60s
+  pings: 20
+storage:
+  retention:
+    raw: 30d
+targets:
+  europe:
+    title: Europe
+    interval: 120s
+    dns:
+      probe: dns
+      resolver: 1.1.1.1
+      query: example.com
+    web:
+      probe: http
+      url: https://example.com/
+      interval: 300s
+      renderer: percentiles
+  gateway:
+    probe: icmp
+    host: 192.168.1.1
+`
+
+func mustParse(t *testing.T, src string) *Snapshot {
+	t.Helper()
+	snap, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatalf("Parse failed: %v", err)
+	}
+	return snap
+}
+
+func target(t *testing.T, snap *Snapshot, id string) *Target {
+	t.Helper()
+	for _, tg := range snap.Targets {
+		if tg.ID == id {
+			return tg
+		}
+	}
+	t.Fatalf("no target %q in %d targets", id, len(snap.Targets))
+	return nil
+}
+
+func TestParseSample(t *testing.T) {
+	snap := mustParse(t, sample)
+
+	if got := strings.Join(snap.AllowedHosts, ","); got != "monitor.example.net" {
+		t.Errorf("AllowedHosts = %q", got)
+	}
+	want := Retention{Raw: 30 * 24 * time.Hour, Medium: 365 * 24 * time.Hour, Long: 5 * 365 * 24 * time.Hour}
+	if snap.Retention != want {
+		t.Errorf("Retention = %+v, want %+v", snap.Retention, want)
+	}
+
+	var ids []string
+	for _, tg := range snap.Targets {
+		ids = append(ids, tg.ID)
+	}
+	if got := strings.Join(ids, " "); got != "europe/dns europe/web gateway" {
+		t.Errorf("target IDs = %q", got)
+	}
+}
+
+func TestInheritance(t *testing.T) {
+	snap := mustParse(t, sample)
+
+	dns := target(t, snap, "europe/dns")
+	if dns.Settings.Interval != 120*time.Second {
+		t.Errorf("europe/dns interval = %v, want the group's 120s", dns.Settings.Interval)
+	}
+	if dns.Settings.Pings != 20 || dns.Settings.Renderer != "smoke" {
+		t.Errorf("europe/dns settings = %+v", dns.Settings)
+	}
+	if dns.Resolver != "1.1.1.1" || dns.Query != "example.com" || dns.QueryType != "A" || dns.ExpectRcode != "NOERROR" {
+		t.Errorf("europe/dns fields = %+v", dns)
+	}
+
+	web := target(t, snap, "europe/web")
+	if web.Settings.Interval != 300*time.Second || web.Settings.Renderer != "percentiles" {
+		t.Errorf("europe/web settings = %+v", web.Settings)
+	}
+	if web.Settings.Pings != 20 {
+		t.Errorf("europe/web pings = %d, want 20 from defaults", web.Settings.Pings)
+	}
+
+	gw := target(t, snap, "gateway")
+	want := Settings{
+		Interval: 60 * time.Second, Pings: 20, Spacing: time.Second,
+		Timeout: 3 * time.Second, ConnectTimeout: 900 * time.Millisecond,
+		Family: "auto", Renderer: "smoke",
+	}
+	if gw.Settings != want {
+		t.Errorf("gateway settings = %+v, want %+v", gw.Settings, want)
+	}
+}
+
+func TestProbeDefaultPings(t *testing.T) {
+	snap := mustParse(t, `
+targets:
+  web:
+    probe: http
+    url: https://example.com/
+  gw:
+    probe: icmp
+    host: 192.0.2.1
+`)
+	if got := target(t, snap, "web").Settings.Pings; got != 5 {
+		t.Errorf("http pings = %d, want the probe default 5", got)
+	}
+	if got := target(t, snap, "gw").Settings.Pings; got != 20 {
+		t.Errorf("icmp pings = %d, want 20", got)
+	}
+}
+
+func TestTreeKeepsFileOrder(t *testing.T) {
+	snap := mustParse(t, sample)
+	if len(snap.Root.Groups) != 1 || snap.Root.Groups[0].ID != "europe" || snap.Root.Groups[0].Title != "Europe" {
+		t.Fatalf("root groups = %+v", snap.Root.Groups)
+	}
+	if len(snap.Root.Targets) != 1 || snap.Root.Targets[0].ID != "gateway" {
+		t.Fatalf("root targets = %+v", snap.Root.Targets)
+	}
+	eu := snap.Root.Groups[0]
+	if len(eu.Targets) != 2 || eu.Targets[0].ID != "europe/dns" || eu.Targets[1].ID != "europe/web" {
+		t.Fatalf("europe targets = %+v", eu.Targets)
+	}
+}
+
+func TestStructuralErrors(t *testing.T) {
+	cases := map[string]struct{ src, want string }{
+		"unknown top-level key": {"bogus: 1\ntargets: {}\n", "bogus"},
+		"typo of a setting": {`
+targets:
+  gw:
+    probe: icmp
+    host: 192.0.2.1
+    intervall: 60s
+`, `gw: a target cannot have child nodes (found "intervall")`},
+		"scalar child of group": {`
+targets:
+  europe:
+    intervall: 60s
+`, `europe/intervall: not a known setting, and not a mapping`},
+		"probe key on a group": {`
+targets:
+  europe:
+    host: 192.0.2.1
+    gw:
+      probe: icmp
+      host: 192.0.2.1
+`, `europe: "host" is only valid on a target`},
+		"bad duration": {`
+defaults:
+  interval: soon
+targets: {}
+`, `defaults: interval: invalid duration "soon"`},
+		"non-setting in defaults": {`
+defaults:
+  host: 192.0.2.1
+targets: {}
+`, `defaults: "host" cannot be set here`},
+		"bad node name": {`
+targets:
+  "a b":
+    probe: icmp
+    host: 192.0.2.1
+`, `"a b": node names may only contain`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(c.src))
+			if err == nil {
+				t.Fatal("Parse succeeded, want an error")
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error = %q\nwant it to contain %q", err, c.want)
+			}
+		})
+	}
+}
