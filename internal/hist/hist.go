@@ -4,8 +4,9 @@
 // Package hist is a mergeable histogram of latencies in microseconds.
 //
 // Bucket i covers [1.02^i, 1.02^(i+1)) microseconds, so reading a value back
-// from its bucket's midpoint is accurate to about 1%. Two histograms merge
-// exactly by adding counts, which quantile summaries cannot do.
+// from its bucket's midpoint, and so any quantile computed from the
+// histogram, is accurate to within 2%. Two histograms merge exactly by adding
+// counts, which quantile summaries cannot do.
 package hist
 
 import (
@@ -126,30 +127,48 @@ func Decode(b []byte) (*Hist, error) {
 }
 
 // Quantiles returns n values at evenly spaced positions 0, 1/(n-1), ... 1 of
-// the recorded distribution. The first is min and the last is max, which the
-// caller supplies because the histogram only knows them to within a bucket.
-// Values in between are bucket midpoints clamped to [min, max]. It returns
-// nil for an empty histogram or n < 2.
+// the recorded distribution, linearly interpolated between order statistics
+// (Hyndman-Fan type 7). The smallest order statistic is min and the largest
+// is max, which the caller supplies because the histogram only knows them to
+// within a bucket; every other order statistic is its bucket's midpoint
+// clamped to [min, max]. So the first value is min, the last is max, and the
+// rest are within the 2% histogram error of the exact type 7 quantile. It
+// returns nil for an empty histogram or n < 2.
 func (h *Hist) Quantiles(n int, min, max uint32) []uint32 {
 	if h.total == 0 || n < 2 {
 		return nil
 	}
+	idx := h.indexes()
+	cum := make([]uint64, len(idx)) // cum[j]: samples in buckets idx[0..j]
+	var seen uint64
+	for j, i := range idx {
+		seen += h.counts[i]
+		cum[j] = seen
+	}
+	lo, hi := float64(min), float64(max)
+	// v returns the k-th smallest sample (0-based), as the histogram knows it.
+	v := func(k uint64) float64 {
+		switch {
+		case k == 0:
+			return lo
+		case k >= h.total-1:
+			return hi
+		}
+		j := sort.Search(len(cum), func(j int) bool { return cum[j] > k })
+		return math.Min(math.Max(Mid(idx[j]), lo), hi)
+	}
+
 	out := make([]uint32, n)
 	out[0], out[n-1] = min, max
-
-	idx := h.indexes()
-	pos := 0                 // position in idx
-	seen := h.counts[idx[0]] // samples in buckets idx[0..pos]
 	for q := 1; q < n-1; q++ {
-		rank := uint64(float64(q)/float64(n-1)*float64(h.total-1) + 0.5)
-		for seen <= rank {
-			pos++
-			seen += h.counts[idx[pos]]
+		pos := float64(q) / float64(n-1) * float64(h.total-1)
+		k := uint64(pos)
+		x := v(k)
+		if frac := pos - float64(k); frac > 0 {
+			x += frac * (v(k+1) - x)
 		}
-		v := math.Round(Mid(idx[pos]))
-		v = math.Max(v, float64(min))
-		v = math.Min(v, float64(max))
-		out[q] = uint32(v)
+		x = math.Min(math.Max(math.Round(x), lo), hi)
+		out[q] = uint32(x)
 	}
 	return out
 }

@@ -110,10 +110,9 @@ func TestQuantilesMatchSortedSamples(t *testing.T) {
 		t.Fatalf("ends = %d, %d; want the exact min %d and max %d", q[0], q[20], min, max)
 	}
 	for i := 1; i < 20; i++ {
-		rank := int(float64(i)/20*float64(n-1) + 0.5)
-		want := float64(samples[rank])
-		if rel := math.Abs(float64(q[i])-want) / want; rel > 0.011 {
-			t.Errorf("quantile %d/20 = %d, want %.0f within 1.1%% (off by %.2f%%)", i, q[i], want, rel*100)
+		want := type7(samples, float64(i)/20)
+		if rel := math.Abs(float64(q[i])-want) / want; rel > 0.021 {
+			t.Errorf("quantile %d/20 = %d, want %.0f within 2.1%% (off by %.2f%%)", i, q[i], want, rel*100)
 		}
 		if q[i] < q[i-1] {
 			t.Errorf("quantiles not ascending at %d: %d after %d", i, q[i], q[i-1])
@@ -166,6 +165,62 @@ func TestQuantilesNeedAtLeastTwoPoints(t *testing.T) {
 	for _, n := range []int{1, 0, -1} {
 		if q := h.Quantiles(n, 100, 100); q != nil {
 			t.Errorf("Quantiles(%d) = %v, want nil", n, q)
+		}
+	}
+}
+
+// type7 is the Hyndman-Fan type 7 quantile of sorted samples at p in [0, 1].
+func type7(sorted []uint32, p float64) float64 {
+	h := p * float64(len(sorted)-1)
+	lo := int(math.Floor(h))
+	if lo >= len(sorted)-1 {
+		return float64(sorted[len(sorted)-1])
+	}
+	return float64(sorted[lo]) + (h-float64(lo))*(float64(sorted[lo+1])-float64(sorted[lo]))
+}
+
+func TestQuantilesInterpolateSmallSamples(t *testing.T) {
+	cases := []struct {
+		name    string
+		samples []uint32
+		q       int     // index into 21 quantiles
+		want    float64 // type 7 over the samples
+	}{
+		{"two samples, median", []uint32{1000, 100_000}, 10, 50_500},
+		{"3 x 10ms + 50ms, quantile 18", []uint32{10_000, 10_000, 10_000, 50_000}, 18, 38_000},
+	}
+	for _, c := range cases {
+		h := New()
+		for _, v := range c.samples {
+			h.Add(v)
+		}
+		sorted := append([]uint32(nil), c.samples...)
+		sort.Slice(sorted, func(i, j int) bool { return sorted[i] < sorted[j] })
+		if ref := type7(sorted, float64(c.q)/20); math.Abs(ref-c.want) > 0.5 {
+			t.Fatalf("%s: reference type 7 = %.1f, test expects %.1f", c.name, ref, c.want)
+		}
+		q := h.Quantiles(21, sorted[0], sorted[len(sorted)-1])
+		if rel := math.Abs(float64(q[c.q])-c.want) / c.want; rel > 0.02 {
+			t.Errorf("%s: quantile %d/20 = %d, want %.0f within 2%% (off by %.2f%%)", c.name, c.q, q[c.q], c.want, rel*100)
+		}
+		for i := 1; i < len(q); i++ {
+			if q[i] < q[i-1] {
+				t.Errorf("%s: quantiles not ascending at %d: %d after %d", c.name, i, q[i], q[i-1])
+			}
+		}
+	}
+}
+
+func TestQuantilesSingleSample(t *testing.T) {
+	h := New()
+	h.Add(20_000)
+	q := h.Quantiles(21, 20_000, 20_000)
+	if len(q) != 21 {
+		t.Fatalf("len = %d, want 21", len(q))
+	}
+	for i, v := range q {
+		if v != 20_000 {
+			t.Errorf("quantile %d = %d, want 20000", i, v)
 		}
 	}
 }
