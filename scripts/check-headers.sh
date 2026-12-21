@@ -16,5 +16,5 @@ while IFS= read -r f; do
     echo "missing copyright line: $f"
     fail=1
   fi
-done < <(git ls-files '*.go' '*.sql' '*.sh' '*.yml' '*.yaml' 'Makefile')
+done < <(git ls-files '*.go' '*.sql' '*.sh' '*.yml' '*.yaml' '*.service' 'Makefile')
 exit "$fail"

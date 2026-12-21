@@ -1,0 +1,62 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+# Copyright (C) 2026 The Wisping Authors
+#
+# Install:
+#   install -m 0755 wisping /usr/local/bin/wisping
+#   install -D -m 0644 wisping.yaml /etc/wisping/wisping.yaml
+#   install -m 0644 wisping.service /etc/systemd/system/wisping.service
+#   systemctl daemon-reload && systemctl enable --now wisping
+#
+# The service runs as a user that systemd creates for it, never as root. The
+# config file must therefore be readable by everyone, and must hold no
+# secrets. The database lives in /var/lib/wisping.
+#
+# ICMP: Wisping pings through an unprivileged socket when the kernel setting
+# net.ipv4.ping_group_range allows it, which most systemd distributions do by
+# default. Where it does not, the CAP_NET_RAW capability granted below lets
+# Wisping fall back to a raw socket. It is the only capability the service
+# has.
+#
+# After editing the config: systemctl reload wisping (Wisping also notices
+# the change by itself within a few seconds).
+
+[Unit]
+Description=Wisping latency and packet-loss monitor
+Documentation=https://github.com/neverprepared/wisping
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/local/bin/wisping serve --config /etc/wisping/wisping.yaml --data /var/lib/wisping
+ExecReload=/bin/kill -HUP $MAINPID
+Restart=on-failure
+RestartSec=5
+
+DynamicUser=yes
+StateDirectory=wisping
+StateDirectoryMode=0700
+
+AmbientCapabilities=CAP_NET_RAW
+CapabilityBoundingSet=CAP_NET_RAW
+NoNewPrivileges=yes
+
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectHostname=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

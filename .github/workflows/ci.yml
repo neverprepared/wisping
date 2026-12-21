@@ -26,4 +26,6 @@ jobs:
           sudo sysctl -w net.ipv4.ping_group_range="1 0"
           sudo env "PATH=$PATH" "HOME=$HOME" GOCACHE=/tmp/wisping-root-gocache WISPING_REQUIRE_ICMP=1 WISPING_EXPECT_MODE=raw go test -count=1 ./internal/probe/icmp/
       - run: make build
+      - name: Run under systemd as an unprivileged user, in both ICMP socket modes
+        run: ./scripts/systemd-smoke.sh
       - run: make licenses
