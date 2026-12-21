@@ -5,10 +5,13 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/neverprepared/wisping/internal/config"
 )
@@ -19,8 +22,11 @@ var version = "dev"
 const usage = `usage: wisping <command> [flags]
 
 commands:
-  version        print the version
-  check-config   validate a config file`
+  serve          probe the configured targets and store the results
+                 --config <file> --data <dir> [--log-level info]
+  check-config   validate a config file
+                 --config <file>
+  version        print the version`
 
 func main() {
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
@@ -35,6 +41,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 	case "version":
 		fmt.Fprintln(stdout, "wisping", version)
 		return 0
+	case "serve":
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		return serve(ctx, args[1:], stderr)
 	case "check-config":
 		return checkConfig(args[1:], stdout, stderr)
 	default:
