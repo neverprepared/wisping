@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -219,5 +220,39 @@ func TestNextBackoff(t *testing.T) {
 	want := []time.Duration{10 * ms, 20 * ms, 40 * ms, 80 * ms, 160 * ms, 320 * ms, 640 * ms, time.Second, time.Second}
 	if !slices.Equal(got, want) {
 		t.Errorf("backoff sequence = %v, want %v", got, want)
+	}
+}
+
+func TestOpenErrorAdvisesOnlyOnPermissionFailure(t *testing.T) {
+	sockErr := func(errno syscall.Errno) error {
+		return &net.OpError{Op: "listen", Net: "udp4", Err: os.NewSyscallError("socket", errno)}
+	}
+	const advice = "ping_group_range"
+	cases := []struct {
+		name         string
+		v6           bool
+		dgram, raw   syscall.Errno
+		advise, noV6 bool
+	}{
+		{"EACCES", false, syscall.EACCES, syscall.EACCES, true, false},
+		{"EPERM", false, syscall.EACCES, syscall.EPERM, true, false},
+		{"permission on the raw socket only", true, syscall.EAFNOSUPPORT, syscall.EPERM, true, false},
+		{"no IPv6 on this host", true, syscall.EAFNOSUPPORT, syscall.EAFNOSUPPORT, false, true},
+		{"no such family for IPv4", false, syscall.EAFNOSUPPORT, syscall.EAFNOSUPPORT, false, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := openError(c.v6, sockErr(c.dgram), sockErr(c.raw))
+			msg := err.Error()
+			if got := strings.Contains(msg, advice); got != c.advise {
+				t.Errorf("advises a permission change = %v, want %v: %s", got, c.advise, msg)
+			}
+			if got := strings.Contains(msg, "IPv6 may be unavailable"); got != c.noV6 {
+				t.Errorf("says IPv6 may be unavailable = %v, want %v: %s", got, c.noV6, msg)
+			}
+			if !strings.Contains(msg, c.dgram.Error()) || !strings.Contains(msg, c.raw.Error()) {
+				t.Errorf("message does not report both errors: %s", msg)
+			}
+		})
 	}
 }

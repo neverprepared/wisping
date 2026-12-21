@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"runtime"
 	"sync"
 	"time"
@@ -97,9 +98,7 @@ func open(v6 bool, token uint64) (*conn, error) {
 		mode = ModeRaw
 		pc, rawErr = xicmp.ListenPacket(raw, addr)
 		if rawErr != nil {
-			return nil, fmt.Errorf("icmp: cannot open a socket (unprivileged: %v; raw: %v); "+
-				"on Linux either widen the net.ipv4.ping_group_range sysctl to include this process's group, "+
-				"or grant it the CAP_NET_RAW capability", dgramErr, rawErr)
+			return nil, openError(v6, dgramErr, rawErr)
 		}
 	}
 
@@ -128,6 +127,21 @@ func open(v6 bool, token uint64) (*conn, error) {
 	}
 	go c.readLoop()
 	return c, nil
+}
+
+// openError explains why neither kind of socket could be opened. It is the
+// one diagnostic an operator gets, so it must not mislead.
+func openError(v6 bool, dgramErr, rawErr error) error {
+	if errors.Is(dgramErr, os.ErrPermission) || errors.Is(rawErr, os.ErrPermission) {
+		return fmt.Errorf("icmp: cannot open a socket (unprivileged: %w; raw: %w); "+
+			"on Linux either widen the net.ipv4.ping_group_range sysctl to include this process's group, "+
+			"or grant it the CAP_NET_RAW capability", dgramErr, rawErr)
+	}
+	if v6 {
+		return fmt.Errorf("icmp: cannot open an IPv6 socket (unprivileged: %w; raw: %w); "+
+			"IPv6 may be unavailable on this host", dgramErr, rawErr)
+	}
+	return fmt.Errorf("icmp: cannot open a socket (unprivileged: %w; raw: %w)", dgramErr, rawErr)
 }
 
 // readLoop runs until the socket is closed.
