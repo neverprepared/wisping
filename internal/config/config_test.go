@@ -312,3 +312,52 @@ targets: {}
 		})
 	}
 }
+
+// specExample is the example from section 6 "Configuration" of
+// docs/superpowers/specs/2026-12-21-wisping-design.md, copied verbatim.
+const specExample = `
+server:
+  allowed_hosts: [monitor.example.net]   # extra Host values, for a reverse proxy
+
+defaults:
+  interval: 60s
+  pings: 20
+
+storage:
+  retention:
+    raw: 30d
+    medium: 1y
+    long: 5y
+
+targets:
+  europe:
+    title: Europe
+    dns:
+      probe: dns
+      resolver: 1.1.1.1
+      query: example.com
+    web:
+      probe: http
+      url: https://example.com/
+      interval: 300s
+      renderer: percentiles
+  gateway:
+    probe: icmp
+    host: 192.168.1.1
+`
+
+func TestSpecExampleParses(t *testing.T) {
+	snap := mustParse(t, specExample)
+	if len(snap.Targets) != 3 {
+		t.Fatalf("%d targets, want 3", len(snap.Targets))
+	}
+	web := target(t, snap, "europe/web")
+	if web.Settings.Renderer != "percentiles" {
+		t.Errorf("europe/web renderer = %q, want percentiles", web.Settings.Renderer)
+	}
+	// defaults sets pings: 20, which overrides the http probe's own default
+	// of 5; TestProbeDefaultPings shows 5 applies when nothing sets pings.
+	if web.Settings.Pings != 20 {
+		t.Errorf("europe/web pings = %d, want 20 from defaults", web.Settings.Pings)
+	}
+}
