@@ -17,9 +17,11 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
+	"github.com/neverprepared/wisping/internal/round"
 	_ "modernc.org/sqlite" // registers the "sqlite" database/sql driver
 )
 
@@ -45,6 +47,21 @@ type Store struct {
 	rdb  *sql.DB // read-only pool
 	lock *os.File
 	opts Options
+
+	flushMu sync.Mutex // serialises Flush
+
+	mu        sync.Mutex // guards the fields below
+	queue     []round.Round
+	seriesIDs map[string]int64 // "target\x00source" -> series.id
+	dropped   uint64
+	rejected  uint64
+	lastWrite time.Time
+	lastErr   string
+
+	kick chan struct{} // asks the writer to flush now
+	done chan struct{} // closed to stop the writer; never reassigned
+	stop sync.Once     // closes done exactly once
+	wg   sync.WaitGroup
 }
 
 // Open locks dir (creating it if needed), opens the database inside it and
@@ -76,7 +93,13 @@ func Open(dir string, opts Options) (*Store, error) {
 		return nil, fmt.Errorf("store: data directory %s is in use by another wisping process: %w", dir, err)
 	}
 
-	s := &Store{lock: lock, opts: opts}
+	s := &Store{
+		lock:      lock,
+		opts:      opts,
+		seriesIDs: map[string]int64{},
+		kick:      make(chan struct{}, 1),
+		done:      make(chan struct{}),
+	}
 	dbPath := filepath.Join(dir, "wisping.db")
 
 	if s.wdb, err = sql.Open("sqlite", dsn(dbPath, false)); err != nil {
@@ -97,6 +120,10 @@ func Open(dir string, opts Options) (*Store, error) {
 	if err := s.rdb.Ping(); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("store: %w", err)
+	}
+	if opts.FlushEvery > 0 {
+		s.wg.Add(1)
+		go s.loop(s.done)
 	}
 	return s, nil
 }
@@ -159,10 +186,18 @@ func migrate(ctx context.Context, db *sql.DB) error {
 	return nil
 }
 
-// Close releases the database and the directory lock. It is safe to call on
-// a partly opened Store.
+// Close stops the writer, writes anything still queued, and releases the
+// database and the directory lock. It is safe to call on a partly opened
+// Store, and safe to call twice.
 func (s *Store) Close() error {
 	var first error
+	s.stop.Do(func() { close(s.done) })
+	s.wg.Wait()
+	if s.wdb != nil {
+		if err := s.Flush(context.Background()); err != nil {
+			first = err
+		}
+	}
 	for _, db := range []*sql.DB{s.rdb, s.wdb} {
 		if db != nil {
 			if err := db.Close(); err != nil && first == nil {
