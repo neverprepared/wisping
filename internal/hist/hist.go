@@ -114,6 +114,9 @@ func Decode(b []byte) (*Hist, error) {
 		if delta > uint64(MaxBucket) || index+int(delta) > MaxBucket {
 			return nil, errors.New("hist: bucket index out of range")
 		}
+		if count > math.MaxUint64-h.total {
+			return nil, errors.New("hist: count overflow")
+		}
 		index += int(delta)
 		h.counts[index] = count
 		h.total += count

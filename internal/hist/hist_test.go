@@ -5,6 +5,7 @@ package hist
 
 import (
 	"bytes"
+	"encoding/binary"
 	"math"
 	"math/rand"
 	"sort"
@@ -28,12 +29,12 @@ func TestBucketIsMonotonicAndBounded(t *testing.T) {
 	}
 }
 
-func TestMidpointWithinTwoPercent(t *testing.T) {
+func TestMidpointErrorBound(t *testing.T) {
 	rng := rand.New(rand.NewSource(1))
 	for i := 0; i < 100_000; i++ {
 		v := uint32(1 + rng.Int63n(4_000_000_000))
 		mid := Mid(Bucket(v))
-		if rel := math.Abs(mid-float64(v)) / float64(v); rel > 0.02 {
+		if rel := math.Abs(mid-float64(v)) / float64(v); rel > 0.011 {
 			t.Fatalf("value %d reads back as %.1f, off by %.2f%%", v, mid, rel*100)
 		}
 	}
@@ -111,8 +112,8 @@ func TestQuantilesMatchSortedSamples(t *testing.T) {
 	for i := 1; i < 20; i++ {
 		rank := int(float64(i)/20*float64(n-1) + 0.5)
 		want := float64(samples[rank])
-		if rel := math.Abs(float64(q[i])-want) / want; rel > 0.02 {
-			t.Errorf("quantile %d/20 = %d, want %.0f within 2%% (off by %.2f%%)", i, q[i], want, rel*100)
+		if rel := math.Abs(float64(q[i])-want) / want; rel > 0.011 {
+			t.Errorf("quantile %d/20 = %d, want %.0f within 1.1%% (off by %.2f%%)", i, q[i], want, rel*100)
 		}
 		if q[i] < q[i-1] {
 			t.Errorf("quantiles not ascending at %d: %d after %d", i, q[i], q[i-1])
@@ -127,10 +128,44 @@ func TestDecodeRejectsCorruptInput(t *testing.T) {
 		"repeated bucket":     {0x05, 0x01, 0x00, 0x01},
 		"index beyond range":  {0xff, 0xff, 0x03, 0x01},
 		"unterminated varint": {0x80},
+		"count overflow": binary.AppendUvarint(binary.AppendUvarint(
+			binary.AppendUvarint(binary.AppendUvarint(nil, 0), math.MaxUint64), 1), 1),
 	}
 	for name, blob := range cases {
 		if _, err := Decode(blob); err == nil {
 			t.Errorf("%s: Decode succeeded, want an error", name)
+		}
+	}
+}
+
+func TestQuantilesClampToMinMax(t *testing.T) {
+	h := New()
+	for i := 0; i < 500; i++ {
+		h.Add(20_000)
+	}
+	mid := uint32(Mid(Bucket(20_000)))
+	for name, r := range map[string][2]uint32{
+		"hi below midpoint": {mid - 100, mid - 50},
+		"lo above midpoint": {mid + 50, mid + 100},
+	} {
+		q := h.Quantiles(21, r[0], r[1])
+		if len(q) != 21 {
+			t.Fatalf("%s: len = %d, want 21", name, len(q))
+		}
+		for i, v := range q {
+			if v < r[0] || v > r[1] {
+				t.Errorf("%s: quantile %d = %d outside [%d, %d]", name, i, v, r[0], r[1])
+			}
+		}
+	}
+}
+
+func TestQuantilesNeedAtLeastTwoPoints(t *testing.T) {
+	h := New()
+	h.Add(100)
+	for _, n := range []int{1, 0, -1} {
+		if q := h.Quantiles(n, 100, 100); q != nil {
+			t.Errorf("Quantiles(%d) = %v, want nil", n, q)
 		}
 	}
 }
