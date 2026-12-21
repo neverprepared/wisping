@@ -354,6 +354,25 @@ interval.
   `ping` to a LAN target **under load** (300 targets, writer active); kernel
   receive timestamps are added if the median offset exceeds 50 µs or the 99th
   percentile exceeds 500 µs.
+  Measured on 2026-12-21 with `internal/scheduler/accuracy_test.go`: 150 pings
+  200 ms apart from Wisping and from the system `ping` at the same time, while
+  300 loopback targets were being probed and their rounds stored. An offset is
+  Wisping's figure minus `ping`'s.
+
+  | Path | Platform | Median offset | 99th percentile offset |
+  |---|---|---|---|
+  | Loopback | macOS (Darwin 27.2), arm64 | +39 µs | +232 µs |
+  | Loopback | Linux 7.2, arm64, in a container | +15 µs | +153 µs |
+
+  Both are inside the limits, so kernel receive timestamps are not added.
+  Two caveats. Idle, the macOS median offset was 59 µs, because a sleeping
+  CPU wakes the reader later than a busy one. And the comparison to a LAN
+  target, which is what this bullet asks for, could not be judged: the only
+  LAN host available was behind Wi-Fi, with a 3.5 ms median and a 70 ms 99th
+  percentile, and across four runs the median offset there ranged from
+  −211 µs to +367 µs, which is jitter and not timestamp error. The test
+  withholds its verdict on such a path. It should be repeated against a wired
+  host.
 
 **TCP.** `connect_timeout` defaults to 900 ms, below the kernel's 1 second
 initial retransmission timer. Without this a lost first packet would be
@@ -384,9 +403,14 @@ body transfer.
 - The next fire time is computed from the **wall clock** as the next slot `t`
   with `(t − offset) mod interval = 0`, so the phase survives sleep and
   restarts. The round's stored `time` is that slot.
-- A global cap limits concurrently running rounds. A round that cannot get a
-  slot at its fire time, or whose predecessor for the same target is still
-  running, is **skipped and counted**. Rounds never queue or start late.
+- A global cap of 512 limits concurrently running rounds. A round that cannot
+  get a slot at its fire time, or whose predecessor for the same target is
+  still running, is **skipped and counted**. Rounds never queue or start late.
+- A slot the scheduler reaches more than 1 second late, because the machine
+  slept or the clock was stepped forward, is **missed and counted**, not run
+  late. After a backward step, slots that lie ahead again are run again; the
+  store ignores a second round for a slot it already holds.
+- On shutdown, rounds in flight are cancelled and discarded.
 - At startup and on reload, the expected concurrency,
   `Σ worstCaseRound / interval`, is compared with the cap and a warning is
   logged if it is higher.
@@ -444,8 +468,10 @@ targets:
   node name. `check-config` reports collisions.
 - The slash-joined path is the target's stable ID.
 - `interval` may not exceed 10 minutes in v1.
-- The file's directory is watched, so editors and tools that replace the file
-  by rename are handled. `SIGHUP` also reloads.
+- The file is checked by path every 2 seconds for a change of identity, size
+  or modification time, so editors and tools that replace the file by rename
+  are handled, on any file system and without a file-notification dependency.
+  `SIGHUP` also reloads, and forces a reload the check did not see.
 
 ## 7. HTTP API
 
