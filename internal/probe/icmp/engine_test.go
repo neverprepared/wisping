@@ -1,0 +1,160 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// Copyright (C) 2026 The Wisping Authors
+
+package icmp
+
+import (
+	"context"
+	"net/netip"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/neverprepared/wisping/internal/probe"
+)
+
+func target(addr string) probe.ResolvedTarget {
+	return probe.ResolvedTarget{Addr: netip.MustParseAddr(addr)}
+}
+
+// engine returns an Engine whose socket for the family is open, or skips the
+// test when this machine cannot open one (no permission, or no IPv6). With
+// WISPING_REQUIRE_ICMP set, as in CI, a missing IPv4 socket fails the test
+// instead, so the suite cannot pass by skipping everything.
+func engine(t *testing.T, v6 bool) *Engine {
+	t.Helper()
+	e, err := New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(e.Close)
+	if _, err := e.conn(v6); err != nil {
+		if !v6 && os.Getenv("WISPING_REQUIRE_ICMP") != "" {
+			t.Fatalf("WISPING_REQUIRE_ICMP is set but no ICMP socket can be opened: %v", err)
+		}
+		t.Skipf("cannot open an ICMP socket here: %v", err)
+	}
+	return e
+}
+
+func checkAllAnswered(t *testing.T, res probe.Result, pings int) {
+	t.Helper()
+	if res.Sent != pings || res.Lost != 0 || len(res.Timings) != pings {
+		t.Fatalf("result = %+v; want %d sent, none lost", res, pings)
+	}
+	for _, d := range res.Timings {
+		if d <= 0 || d > time.Second {
+			t.Errorf("implausible loopback round trip: %v", d)
+		}
+	}
+}
+
+func TestRoundLoopbackIPv4(t *testing.T) {
+	e := engine(t, false)
+	res := e.Round(context.Background(), target("127.0.0.1"),
+		probe.RoundSettings{Pings: 5, Spacing: 20 * time.Millisecond, Timeout: time.Second})
+	checkAllAnswered(t, res, 5)
+	if m := e.Mode(false); m != ModeDatagram && m != ModeRaw {
+		t.Errorf("Mode = %q", m)
+	}
+}
+
+func TestRoundLoopbackIPv6(t *testing.T) {
+	e := engine(t, true)
+	res := e.Round(context.Background(), target("::1"),
+		probe.RoundSettings{Pings: 5, Spacing: 20 * time.Millisecond, Timeout: time.Second})
+	checkAllAnswered(t, res, 5)
+}
+
+func TestRoundIsOpenLoop(t *testing.T) {
+	e := engine(t, false)
+	start := time.Now()
+	res := e.Round(context.Background(), target("127.0.0.1"),
+		probe.RoundSettings{Pings: 4, Spacing: 100 * time.Millisecond, Timeout: time.Second})
+	elapsed := time.Since(start)
+	checkAllAnswered(t, res, 4)
+	// Three gaps of 100ms; answered attempts do not wait out their timeout.
+	if elapsed < 300*time.Millisecond || elapsed > 700*time.Millisecond {
+		t.Fatalf("round took %v, want a little over 300ms", elapsed)
+	}
+}
+
+func TestRoundCountsSilenceAsLoss(t *testing.T) {
+	e := engine(t, false)
+	start := time.Now()
+	// 192.0.2.0/24 is reserved for documentation and answers nothing.
+	res := e.Round(context.Background(), target("192.0.2.1"),
+		probe.RoundSettings{Pings: 3, Spacing: 50 * time.Millisecond, Timeout: 300 * time.Millisecond})
+	elapsed := time.Since(start)
+	if res.Sent != 3 || res.Lost != 3 || len(res.Timings) != 0 {
+		t.Fatalf("result = %+v; want 3 sent, 3 lost", res)
+	}
+	// Worst case is 2 gaps plus one timeout: 400ms.
+	if elapsed > time.Second {
+		t.Fatalf("round took %v; attempts must time out independently", elapsed)
+	}
+}
+
+func TestRoundStopsWhenContextEnds(t *testing.T) {
+	e := engine(t, false)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	res := e.Round(ctx, target("192.0.2.1"),
+		probe.RoundSettings{Pings: 10, Spacing: 100 * time.Millisecond, Timeout: 5 * time.Second})
+	if elapsed := time.Since(start); elapsed > time.Second {
+		t.Fatalf("round took %v after its context ended at 150ms", elapsed)
+	}
+	if res.Sent != 10 || res.Lost != 10 {
+		t.Fatalf("result = %+v; want every attempt lost", res)
+	}
+}
+
+// Two engines model two processes pinging the same host at once. On macOS
+// and on raw sockets each socket sees the other's replies, so this fails if
+// replies are matched on anything a neighbour could share.
+func TestConcurrentEnginesDoNotStealReplies(t *testing.T) {
+	a, b := engine(t, false), engine(t, false)
+	s := probe.RoundSettings{Pings: 20, Spacing: 5 * time.Millisecond, Timeout: time.Second}
+	var wg sync.WaitGroup
+	results := make([]probe.Result, 2)
+	for i, e := range []*Engine{a, b} {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results[i] = e.Round(context.Background(), target("127.0.0.1"), s)
+		}()
+	}
+	wg.Wait()
+	checkAllAnswered(t, results[0], 20)
+	checkAllAnswered(t, results[1], 20)
+}
+
+func TestSequenceNumbersRunOnAcrossRounds(t *testing.T) {
+	e := engine(t, false)
+	s := probe.RoundSettings{Pings: 3, Spacing: time.Millisecond, Timeout: time.Second}
+	e.Round(context.Background(), target("127.0.0.1"), s)
+	e.Round(context.Background(), target("127.0.0.1"), s)
+	c, _ := e.conn(false)
+	c.mu.Lock()
+	seq, waiting := c.seq, len(c.waiters)
+	c.mu.Unlock()
+	if seq != 6 {
+		t.Errorf("sequence counter = %d after two rounds of 3, want 6", seq)
+	}
+	if waiting != 0 {
+		t.Errorf("%d waiters left registered after their rounds finished", waiting)
+	}
+}
+
+func TestRoundAfterCloseReopens(t *testing.T) {
+	e := engine(t, false)
+	e.Close()
+	if m := e.Mode(false); m != "" {
+		t.Fatalf("Mode after Close = %q, want empty", m)
+	}
+	res := e.Round(context.Background(), target("127.0.0.1"),
+		probe.RoundSettings{Pings: 2, Spacing: time.Millisecond, Timeout: time.Second})
+	checkAllAnswered(t, res, 2)
+}
