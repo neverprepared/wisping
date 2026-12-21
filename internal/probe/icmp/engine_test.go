@@ -59,8 +59,15 @@ func TestRoundLoopbackIPv4(t *testing.T) {
 	res := e.Round(context.Background(), target("127.0.0.1"),
 		probe.RoundSettings{Pings: 5, Spacing: 20 * time.Millisecond, Timeout: time.Second})
 	checkAllAnswered(t, res, 5)
-	if m := e.Mode(false); m != ModeDatagram && m != ModeRaw {
+	m := e.Mode(false)
+	if m != ModeDatagram && m != ModeRaw {
 		t.Errorf("Mode = %q", m)
+	}
+	t.Logf("mode=%s", m)
+	// CI runs this once with unprivileged sockets permitted and once with
+	// them closed, as root, so that both ways of opening are exercised.
+	if want := os.Getenv("WISPING_EXPECT_MODE"); want != "" && string(m) != want {
+		t.Errorf("WISPING_EXPECT_MODE is %q but the IPv4 socket was opened in mode %q", want, m)
 	}
 }
 
