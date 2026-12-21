@@ -238,7 +238,7 @@ func (p *parser) node(id string, items yaml.MapSlice, inherited partial, parent 
 			p.errf("%s: %q is only valid on a target (a node with a probe key)", id, key)
 		}
 	}
-	g := &Group{ID: id, Title: asString(fields["title"])}
+	g := &Group{ID: id, Title: p.str(id, "title", fields["title"])}
 	parent.Groups = append(parent.Groups, g)
 	p.children(id, kids, settings, g)
 }
@@ -246,24 +246,24 @@ func (p *parser) node(id string, items yaml.MapSlice, inherited partial, parent 
 func (p *parser) target(id string, fields map[string]any, settings partial) *Target {
 	t := &Target{
 		ID:          id,
-		Title:       asString(fields["title"]),
-		Probe:       asString(fields["probe"]),
-		Host:        asString(fields["host"]),
-		Resolver:    asString(fields["resolver"]),
-		Query:       asString(fields["query"]),
+		Title:       p.str(id, "title", fields["title"]),
+		Probe:       p.str(id, "probe", fields["probe"]),
+		Host:        p.str(id, "host", fields["host"]),
+		Resolver:    p.str(id, "resolver", fields["resolver"]),
+		Query:       p.str(id, "query", fields["query"]),
 		QueryType:   "A",
 		ExpectRcode: "NOERROR",
-		URL:         asString(fields["url"]),
+		URL:         p.str(id, "url", fields["url"]),
 		set:         map[string]bool{},
 	}
 	for key := range fields {
 		t.set[key] = true
 	}
 	if v, ok := fields["query_type"]; ok {
-		t.QueryType = asString(v)
+		t.QueryType = p.str(id, "query_type", v)
 	}
 	if v, ok := fields["expect_rcode"]; ok {
-		t.ExpectRcode = asString(v)
+		t.ExpectRcode = p.str(id, "expect_rcode", v)
 	}
 	if v, ok := fields["port"]; ok {
 		n, isInt := asInt(v)
@@ -318,7 +318,12 @@ func resolve(s partial, probe string) Settings {
 // node at path where.
 func (p *parser) apply(where string, s *partial, key string, value any) {
 	duration := func() *time.Duration {
-		d, err := ParseDuration(asString(value))
+		v, err := asString(value)
+		if err != nil {
+			p.errf("%s: %s: %v", where, key, err)
+			return nil
+		}
+		d, err := ParseDuration(v)
 		if err != nil {
 			p.errf("%s: %s: %v", where, key, err)
 			return nil
@@ -350,19 +355,36 @@ func (p *parser) apply(where string, s *partial, key string, value any) {
 		}
 		s.Pings = &n
 	case "family":
-		v := asString(value)
+		v := p.str(where, key, value)
 		s.Family = &v
 	case "renderer":
-		v := asString(value)
+		v := p.str(where, key, value)
 		s.Renderer = &v
 	}
 }
 
-func asString(v any) string {
-	if v == nil {
-		return ""
+var errNotString = errors.New("must be a string (quote it)")
+
+// asString returns a string-valued setting. A missing or null value is the
+// empty string; any other non-string, scalar or not, is an error rather than
+// being coerced, so that a mapping or list cannot be silently flattened.
+func asString(v any) (string, error) {
+	switch s := v.(type) {
+	case nil:
+		return "", nil
+	case string:
+		return s, nil
 	}
-	return fmt.Sprint(v)
+	return "", errNotString
+}
+
+// str is asString that reports a bad value against key on the node at where.
+func (p *parser) str(where, key string, v any) string {
+	s, err := asString(v)
+	if err != nil {
+		p.errf("%s: %s: %v", where, key, err)
+	}
+	return s
 }
 
 func asInt(v any) (int, bool) {
@@ -383,21 +405,9 @@ func asInt(v any) (int, bool) {
 	return 0, false
 }
 
+// asMapSlice returns v as a mapping. Parse decodes with UseOrderedMap, so
+// every mapping arrives as a yaml.MapSlice.
 func asMapSlice(v any) (yaml.MapSlice, bool) {
-	switch m := v.(type) {
-	case yaml.MapSlice:
-		return m, true
-	case map[string]any:
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		out := make(yaml.MapSlice, 0, len(m))
-		for _, k := range keys {
-			out = append(out, yaml.MapItem{Key: k, Value: m[k]})
-		}
-		return out, true
-	}
-	return nil, false
+	m, ok := v.(yaml.MapSlice)
+	return m, ok
 }

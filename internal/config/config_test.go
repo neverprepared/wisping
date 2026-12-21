@@ -249,3 +249,66 @@ func TestOutOfRangeIntegers(t *testing.T) {
 		})
 	}
 }
+
+func TestScalarValuesAreStrict(t *testing.T) {
+	cases := map[string]struct{ src, want string }{
+		"group child named title holding a target": {`
+targets:
+  europe:
+    title:
+      probe: icmp
+      host: 192.0.2.1
+    gw:
+      probe: icmp
+      host: 192.0.2.1
+`, `europe: title: must be a string (quote it)`},
+		"mapping as host": {`
+targets:
+  gw:
+    probe: icmp
+    host: {x: 1}
+`, `gw: host: must be a string (quote it)`},
+		"sequence as title": {`
+targets:
+  gw:
+    probe: icmp
+    host: 192.0.2.1
+    title: [a, b]
+`, `gw: title: must be a string (quote it)`},
+		"number as query": {`
+targets:
+  x:
+    probe: dns
+    resolver: 192.0.2.53
+    query: 123
+`, `x: query: must be a string (quote it)`},
+		"mapping as renderer": {`
+defaults:
+  renderer: {a: b}
+targets: {}
+`, `defaults: renderer: must be a string (quote it)`},
+		"bare number as duration": {`
+targets:
+  gw:
+    probe: icmp
+    host: 192.0.2.1
+    interval: 60
+`, `gw: interval: must be a string (quote it)`},
+		"mapping as pings": {`
+defaults:
+  pings: {a: 1}
+targets: {}
+`, `defaults: pings: must be a whole number`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(c.src))
+			if err == nil {
+				t.Fatal("Parse succeeded, want an error")
+			}
+			if !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("error = %q\nwant it to contain %q", err, c.want)
+			}
+		})
+	}
+}

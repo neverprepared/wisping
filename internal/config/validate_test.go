@@ -51,6 +51,12 @@ func TestValidationErrors(t *testing.T) {
 		"null host": {
 			"targets:\n  gw:\n    probe: icmp\n    host:\n",
 			`gw: "host" must not be empty`},
+		"whitespace host": {
+			"targets:\n  gw:\n    probe: icmp\n    host: \" \"\n",
+			`gw: "host" must not be empty`},
+		"whitespace url": {
+			"targets:\n  x:\n    probe: http\n    url: \"  \"\n",
+			`x: "url" must not be empty`},
 		"empty query": {
 			"targets:\n  x:\n    probe: dns\n    resolver: 192.0.2.53\n    query: \"\"\n",
 			`x: "query" must not be empty`},

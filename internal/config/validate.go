@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -104,7 +105,7 @@ func (p *parser) validateTarget(t *Target) {
 	for _, key := range probeRequired[t.Probe] {
 		if !t.set[key] {
 			p.errf("%s: the %s probe requires %q", t.ID, t.Probe, key)
-		} else if key != "port" && t.stringField(key) == "" {
+		} else if key != "port" && strings.TrimSpace(t.stringField(key)) == "" {
 			p.errf("%s: %q must not be empty", t.ID, key)
 		}
 	}
