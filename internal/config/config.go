@@ -48,6 +48,20 @@ type Target struct {
 	set map[string]bool // keys present on this node, for validation
 }
 
+// SameProbing reports whether t and o are probed identically: every field
+// but the title and the renderer is equal. The scheduler uses it to leave a
+// target undisturbed across a reload that changed only how it is displayed.
+func (t *Target) SameProbing(o *Target) bool {
+	a, b := t.Settings, o.Settings
+	a.Renderer, b.Renderer = "", ""
+	return a == b &&
+		t.ID == o.ID && t.Probe == o.Probe &&
+		t.Host == o.Host && t.Port == o.Port &&
+		t.Resolver == o.Resolver && t.Query == o.Query &&
+		t.QueryType == o.QueryType && t.ExpectRcode == o.ExpectRcode &&
+		t.URL == o.URL
+}
+
 // Group is a tree node without a probe.
 type Group struct {
 	ID      string
