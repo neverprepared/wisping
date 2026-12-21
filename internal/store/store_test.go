@@ -10,6 +10,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/neverprepared/wisping/internal/round"
 )
 
 // noWriter disables the background flusher so tests control when rows are written.
@@ -164,5 +167,33 @@ func TestAwkwardDirectoryName(t *testing.T) {
 	var n int
 	if err := s.rdb.QueryRow(`SELECT count(*) FROM series`).Scan(&n); err != nil || n != 1 {
 		t.Fatalf("series rows after reopen = %d, err %v", n, err)
+	}
+}
+
+func TestDataFilesArePrivate(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "data")
+	if err := os.Mkdir(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o755); err != nil { // regardless of umask
+		t.Fatal(err)
+	}
+	s, err := Open(dir, noWriter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	s.Put(round.Round{Target: "gw", Source: "local", Time: 60, Sent: 1, Timings: []time.Duration{time.Millisecond}})
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"wisping.db", "wisping.db-wal", "wisping.db-shm"} {
+		fi, err := os.Stat(filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if mode := fi.Mode().Perm(); mode&0o077 != 0 {
+			t.Errorf("%s has mode %v, want no group or other access", name, mode)
+		}
 	}
 }

@@ -109,6 +109,19 @@ func Open(dir string, opts Options) (*Store, error) {
 	}
 	dbPath := filepath.Join(dir, "wisping.db")
 
+	// Create the database file private before SQLite opens it: MkdirAll does
+	// not tighten a directory that already exists, and SQLite gives the -wal
+	// and -shm files the database file's mode.
+	f, err := os.OpenFile(dbPath, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		s.Close()
+		return nil, fmt.Errorf("store: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		s.Close()
+		return nil, fmt.Errorf("store: %w", err)
+	}
+
 	if s.wdb, err = sql.Open("sqlite", dsn(dbPath, false)); err != nil {
 		s.Close()
 		return nil, fmt.Errorf("store: %w", err)
