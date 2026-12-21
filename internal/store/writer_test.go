@@ -236,3 +236,55 @@ func TestCloseFlushesQueuedRounds(t *testing.T) {
 		t.Fatalf("rows after reopen = %+v; want the round flushed by Close", rows)
 	}
 }
+
+func TestFailedWritesAreNotRetriedOnEveryPut(t *testing.T) {
+	s, err := Open(t.TempDir(), Options{FlushEvery: time.Hour, FlushRows: 2})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.wdb.Exec(`ALTER TABLE raw RENAME TO raw_hidden`); err != nil {
+		t.Fatal(err)
+	}
+	s.Put(rnd("gw", 60, 0))
+	s.Put(rnd("gw", 120, 0))
+
+	deadline := time.Now().Add(5 * time.Second)
+	for s.Stats().LastError == "" {
+		if time.Now().After(deadline) {
+			t.Fatal("the writer never attempted the first flush")
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	attempts := func() uint64 {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.flushAttempts
+	}
+	before := attempts()
+
+	for slot := int64(3); slot <= 52; slot++ {
+		s.Put(rnd("gw", slot*60, 0))
+	}
+	// A wrongly kicked writer retries asynchronously, so give it a window to show itself.
+	settle := time.Now().Add(300 * time.Millisecond)
+	for time.Now().Before(settle) {
+		if got := attempts(); got != before {
+			t.Fatalf("flush attempts rose from %d to %d: Put retried a failing write", before, got)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if _, err := s.wdb.Exec(`ALTER TABLE raw_hidden RENAME TO raw`); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush after repair: %v", err)
+	}
+	if rows := readRaw(t, s); len(rows) != 52 {
+		t.Fatalf("got %d rows, want 52", len(rows))
+	}
+	if st := s.Stats(); st.LastError != "" {
+		t.Fatalf("LastError not cleared: %q", st.LastError)
+	}
+}

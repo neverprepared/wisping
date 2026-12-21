@@ -58,6 +58,8 @@ type Store struct {
 	lastWrite time.Time
 	lastErr   string
 
+	flushAttempts uint64 // non-empty batches attempted; for tests
+
 	kick chan struct{} // asks the writer to flush now
 	done chan struct{} // closed to stop the writer; never reassigned
 	stop sync.Once     // closes done exactly once

@@ -39,10 +39,12 @@ func (s *Store) Put(r round.Round) {
 		s.dropped += uint64(over)
 	}
 	s.queue = append(s.queue, r)
-	depth := len(s.queue)
+	// While writes are failing, retries belong to the ticker alone; kicking
+	// on every Put would hammer a broken disk and flood the log.
+	kick := len(s.queue) >= s.opts.FlushRows && s.lastErr == ""
 	s.mu.Unlock()
 
-	if depth >= s.opts.FlushRows {
+	if kick {
 		select {
 		case s.kick <- struct{}{}:
 		default: // a flush is already requested
@@ -72,6 +74,9 @@ func (s *Store) Flush(ctx context.Context) error {
 	s.mu.Lock()
 	batch := s.queue
 	s.queue = nil
+	if len(batch) > 0 {
+		s.flushAttempts++
+	}
 	s.mu.Unlock()
 	if len(batch) == 0 {
 		return nil
@@ -162,8 +167,13 @@ func (s *Store) loop(done <-chan struct{}) {
 		case <-ticker.C:
 		case <-s.kick:
 		}
+		wasFailing := s.Stats().LastError != ""
 		if err := s.Flush(context.Background()); err != nil {
-			slog.Error("writing rounds failed; will retry", "err", err)
+			if !wasFailing {
+				slog.Error("writing rounds failed; will retry every "+s.opts.FlushEvery.String(), "err", err)
+			}
+		} else if wasFailing {
+			slog.Info("writing rounds recovered")
 		}
 	}
 }
