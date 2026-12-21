@@ -90,9 +90,16 @@ func TestRoundCountsSilenceAsLoss(t *testing.T) {
 	if res.Sent != 3 || res.Lost != 3 || len(res.Timings) != 0 {
 		t.Fatalf("result = %+v; want 3 sent, 3 lost", res)
 	}
-	// Worst case is 2 gaps plus one timeout: 400ms.
-	if elapsed > time.Second {
-		t.Fatalf("round took %v; attempts must time out independently", elapsed)
+	// Open loop: 2 gaps plus one timeout, about 400ms.
+	if elapsed > 800*time.Millisecond {
+		t.Fatalf("round took %v; attempts must time out independently (a closed-loop round would take about 1s)", elapsed)
+	}
+	if elapsed < 300*time.Millisecond {
+		msg := "round took %v: no attempt waited out its timeout, so this machine has no route to 192.0.2.1 and a timeout cannot be observed"
+		if os.Getenv("WISPING_REQUIRE_ICMP") != "" {
+			t.Fatalf(msg, elapsed)
+		}
+		t.Skipf(msg, elapsed)
 	}
 }
 
@@ -103,7 +110,11 @@ func TestRoundStopsWhenContextEnds(t *testing.T) {
 	start := time.Now()
 	res := e.Round(ctx, target("192.0.2.1"),
 		probe.RoundSettings{Pings: 10, Spacing: 100 * time.Millisecond, Timeout: 5 * time.Second})
-	if elapsed := time.Since(start); elapsed > time.Second {
+	elapsed := time.Since(start)
+	if elapsed < 100*time.Millisecond {
+		t.Fatalf("round took %v: it returned before its context ended at 150ms", elapsed)
+	}
+	if elapsed > time.Second {
 		t.Fatalf("round took %v after its context ended at 150ms", elapsed)
 	}
 	if res.Sent != 10 || res.Lost != 10 {
@@ -111,10 +122,11 @@ func TestRoundStopsWhenContextEnds(t *testing.T) {
 	}
 }
 
-// Two engines model two processes pinging the same host at once. On macOS
-// and on raw sockets each socket sees the other's replies, so this fails if
-// replies are matched on anything a neighbour could share.
-func TestConcurrentEnginesDoNotStealReplies(t *testing.T) {
+// Two engines model two processes pinging the same host at once. This is a
+// smoke test that neither loses replies when both are busy on the same
+// address. That a reply for another process is rejected is proven at the
+// matcher level, in TestDeliverMatchesOnAddressSequenceAndCounter.
+func TestConcurrentEnginesBothGetAllReplies(t *testing.T) {
 	a, b := engine(t, false), engine(t, false)
 	s := probe.RoundSettings{Pings: 20, Spacing: 5 * time.Millisecond, Timeout: time.Second}
 	var wg sync.WaitGroup
@@ -129,6 +141,15 @@ func TestConcurrentEnginesDoNotStealReplies(t *testing.T) {
 	wg.Wait()
 	checkAllAnswered(t, results[0], 20)
 	checkAllAnswered(t, results[1], 20)
+	for i, e := range []*Engine{a, b} {
+		c, _ := e.conn(false)
+		c.mu.Lock()
+		waiting := len(c.waiters)
+		c.mu.Unlock()
+		if waiting != 0 {
+			t.Errorf("engine %d: %d waiters left registered after its round finished", i, waiting)
+		}
+	}
 }
 
 func TestSequenceNumbersRunOnAcrossRounds(t *testing.T) {
