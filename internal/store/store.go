@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"embed"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -57,6 +58,7 @@ type Store struct {
 	rejected  uint64
 	lastWrite time.Time
 	lastErr   string
+	closed    bool // set by Close; later rounds are dropped
 
 	flushAttempts uint64 // non-empty batches attempted; for tests
 
@@ -69,6 +71,9 @@ type Store struct {
 // Open locks dir (creating it if needed), opens the database inside it and
 // brings its schema up to date.
 func Open(dir string, opts Options) (*Store, error) {
+	if opts.QueueCap < 0 || opts.FlushRows < 0 {
+		return nil, errors.New("store: QueueCap and FlushRows must not be negative")
+	}
 	if opts.QueueCap == 0 {
 		opts.QueueCap = 10000
 	}
@@ -196,10 +201,13 @@ func (s *Store) Close() error {
 	s.stop.Do(func() { close(s.done) })
 	s.wg.Wait()
 	if s.wdb != nil {
-		if err := s.Flush(context.Background()); err != nil {
+		if err := s.flush(context.Background(), true); err != nil && !errors.Is(err, errClosed) {
 			first = err
 		}
 	}
+	s.mu.Lock()
+	s.closed = true // already set by the final flush unless the open was partial
+	s.mu.Unlock()
 	for _, db := range []*sql.DB{s.rdb, s.wdb} {
 		if db != nil {
 			if err := db.Close(); err != nil && first == nil {

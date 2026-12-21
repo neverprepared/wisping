@@ -288,3 +288,35 @@ func TestFailedWritesAreNotRetriedOnEveryPut(t *testing.T) {
 		t.Fatalf("LastError not cleared: %q", st.LastError)
 	}
 }
+
+func TestUseAfterCloseIsCountedNotFatal(t *testing.T) {
+	s := openTemp(t)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s.Put(rnd("gw", 60, 0))
+	if err := s.Flush(context.Background()); err == nil {
+		t.Fatal("Flush after Close succeeded, want an error")
+	}
+	if got := s.Stats().Dropped; got != 1 {
+		t.Fatalf("Dropped = %d, want 1", got)
+	}
+	if got := s.Stats().QueueDepth; got != 0 {
+		t.Fatalf("QueueDepth = %d, want 0", got)
+	}
+}
+
+func TestOpenRejectsNegativeOptions(t *testing.T) {
+	for name, opts := range map[string]Options{
+		"QueueCap":  {FlushEvery: -1, QueueCap: -1},
+		"FlushRows": {FlushEvery: -1, FlushRows: -1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s, err := Open(t.TempDir(), opts)
+			if err == nil {
+				s.Close()
+				t.Fatalf("Open with negative %s succeeded, want an error", name)
+			}
+		})
+	}
+}

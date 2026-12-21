@@ -6,6 +6,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"log/slog"
 	"time"
 
@@ -23,12 +24,18 @@ type Stats struct {
 
 // Put queues a round for writing. It never blocks and never fails: a storage
 // problem must not stop probing. A malformed round is counted and discarded;
-// when the queue is full the oldest rounds are discarded to make room.
+// when the queue is full the oldest rounds are discarded to make room. After
+// Close, rounds are counted as dropped.
 func (s *Store) Put(r round.Round) {
 	valid := r.Target != "" && r.Source != "" && r.Sent > 0 &&
 		r.Lost >= 0 && r.Lost <= r.Sent && len(r.Timings) == r.Sent-r.Lost
 
 	s.mu.Lock()
+	if s.closed {
+		s.dropped++
+		s.mu.Unlock()
+		return
+	}
 	if !valid {
 		s.rejected++
 		s.mu.Unlock()
@@ -65,13 +72,28 @@ func (s *Store) Stats() Stats {
 	}
 }
 
+var errClosed = errors.New("store: closed")
+
 // Flush writes every queued round in one transaction. If the write fails the
 // rounds go back on the queue to be retried, subject to the queue's capacity.
+// After Close it returns an error.
 func (s *Store) Flush(ctx context.Context) error {
+	return s.flush(ctx, false)
+}
+
+// flush is Flush. With final set it also marks the store closed, in the same
+// critical section that takes the last batch, so every round is either in
+// that batch or counted as dropped by Put.
+func (s *Store) flush(ctx context.Context, final bool) error {
 	s.flushMu.Lock()
 	defer s.flushMu.Unlock()
 
 	s.mu.Lock()
+	if s.closed {
+		s.mu.Unlock()
+		return errClosed
+	}
+	s.closed = final
 	batch := s.queue
 	s.queue = nil
 	if len(batch) > 0 {
