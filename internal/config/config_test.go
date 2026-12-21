@@ -193,3 +193,59 @@ targets:
 		})
 	}
 }
+
+func TestEmptyNodeIsAnError(t *testing.T) {
+	_, err := Parse([]byte("targets:\n  europe:\n"))
+	if err == nil {
+		t.Fatal("Parse succeeded, want an error")
+	}
+	want := "europe: empty node: add child nodes, or a probe key to make it a target"
+	if !strings.Contains(err.Error(), want) {
+		t.Fatalf("error = %q\nwant it to contain %q", err, want)
+	}
+}
+
+func TestZeroTargetsIsValid(t *testing.T) {
+	for name, src := range map[string]string{
+		"empty file":      "",
+		"missing targets": "defaults:\n  pings: 10\n",
+		"null targets":    "targets:\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			snap := mustParse(t, src)
+			if snap.Root == nil || len(snap.Targets) != 0 {
+				t.Fatalf("snapshot = %+v, want a non-nil Root and no targets", snap)
+			}
+		})
+	}
+}
+
+func TestDuplicateKeyIsAnError(t *testing.T) {
+	_, err := Parse([]byte(`
+targets:
+  gw:
+    probe: icmp
+    host: 192.0.2.1
+  gw:
+    probe: icmp
+    host: 192.0.2.2
+`))
+	if err == nil {
+		t.Fatal("Parse succeeded, want an error for a duplicated key")
+	}
+}
+
+func TestOutOfRangeIntegers(t *testing.T) {
+	huge := "18446744073709551615"
+	for name, src := range map[string]string{
+		"pings": "defaults:\n  pings: " + huge + "\ntargets: {}\n",
+		"port":  "targets:\n  t:\n    probe: tcp\n    host: 192.0.2.1\n    port: " + huge + "\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := Parse([]byte(src))
+			if err == nil || !strings.Contains(err.Error(), name+": must be a whole number") {
+				t.Fatalf("error = %v, want %q error", err, name+": must be a whole number")
+			}
+		})
+	}
+}

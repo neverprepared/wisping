@@ -7,6 +7,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"regexp"
 	"sort"
@@ -193,6 +194,10 @@ func (p *parser) children(id string, items yaml.MapSlice, inherited partial, par
 			p.errf("%q: node names may only contain letters, digits, dot, underscore and hyphen", childID)
 			continue
 		}
+		if item.Value == nil {
+			p.errf("%s: empty node: add child nodes, or a probe key to make it a target", childID)
+			continue
+		}
 		body, ok := asMapSlice(item.Value)
 		if !ok {
 			p.errf("%s: not a known setting, and not a mapping, so it cannot be a child node", childID)
@@ -365,8 +370,14 @@ func asInt(v any) (int, bool) {
 	case int:
 		return n, true
 	case int64:
+		if n < math.MinInt || n > math.MaxInt {
+			return 0, false
+		}
 		return int(n), true
 	case uint64:
+		if n > math.MaxInt {
+			return 0, false
+		}
 		return int(n), true
 	}
 	return 0, false
