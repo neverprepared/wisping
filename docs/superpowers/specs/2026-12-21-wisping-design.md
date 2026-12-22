@@ -354,25 +354,41 @@ interval.
   `ping` to a LAN target **under load** (300 targets, writer active); kernel
   receive timestamps are added if the median offset exceeds 50 µs or the 99th
   percentile exceeds 500 µs.
-  Measured on 2026-12-21 with `internal/scheduler/accuracy_test.go`: 150 pings
-  200 ms apart from Wisping and from the system `ping` at the same time, while
-  300 loopback targets were being probed and their rounds stored. An offset is
-  Wisping's figure minus `ping`'s.
 
-  | Path | Platform | Median offset | 99th percentile offset |
-  |---|---|---|---|
-  | Loopback | macOS (Darwin 27.2), arm64 | +39 µs | +232 µs |
-  | Loopback | Linux 7.2, arm64, in a container | +15 µs | +153 µs |
+  **Measured on 2026-12-21, and not yet settled.**
+  `internal/scheduler/accuracy_test.go` pings one address from Wisping and
+  from the system `ping` at the same time, 200 ms apart, idle and then while
+  300 loopback targets (20 pings a second apart, every 30 seconds, about 190
+  rounds in flight) are probed and their rounds stored. The system `ping` is
+  the reference because it takes its receive time from the kernel. An offset
+  is Wisping's figure minus `ping`'s.
 
-  Both are inside the limits, so kernel receive timestamps are not added.
-  Two caveats. Idle, the macOS median offset was 59 µs, because a sleeping
-  CPU wakes the reader later than a busy one. And the comparison to a LAN
-  target, which is what this bullet asks for, could not be judged: the only
-  LAN host available was behind Wi-Fi, with a 3.5 ms median and a 70 ms 99th
-  percentile, and across four runs the median offset there ranged from
-  −211 µs to +367 µs, which is jitter and not timestamp error. The test
-  withholds its verdict on such a path. It should be repeated against a wired
-  host.
+  | Path, platform | Samples | Condition | Median offset | 99th percentile offset |
+  |---|---|---|---|---|
+  | Loopback, macOS (Darwin 27.2), arm64 | 500, two runs | under load | +26, +34 µs | +144, +45 µs |
+  | Loopback, macOS (Darwin 27.2), arm64 | 500, two runs | idle | +52, +57 µs | +132, +52 µs |
+  | Loopback, Linux 7.2, arm64, in a container | 150, one run | under load | +15 µs | +153 µs |
+  | Loopback, Linux 7.2, arm64, in a container | 150, one run | idle | +29 µs | not usable |
+
+  What this shows: on loopback under load, which is the condition the rule
+  names, both figures are inside the limits. What it does not show:
+
+  - **The LAN case, which is what the rule asks for, has not been measured.**
+    Loopback has no network card and no interrupt path. The only LAN host
+    available was behind Wi-Fi, with a 3.5 ms median and a 70 ms 99th
+    percentile; across four runs the median offset there ranged from −211 µs
+    to +367 µs, which is jitter, not timestamp error. The test withholds its
+    verdict when the path is that noisy.
+  - **Idle on macOS, the median offset is at or just over the 50 µs limit.**
+    Idle is how a small installation mostly runs. The cause is not
+    established.
+  - **The 99th percentile varies a lot between runs.** Earlier runs of 150
+    samples gave +232, +293 and −9 µs on the same machine.
+
+  So kernel receive timestamps are **not added now, and the question stays
+  open**. It is to be decided from several runs against a wired LAN host on
+  Linux and on macOS. If the idle median stays over the limit there, they are
+  added.
 
 **TCP.** `connect_timeout` defaults to 900 ms, below the kernel's 1 second
 initial retransmission timer. Without this a lost first packet would be
@@ -408,8 +424,14 @@ body transfer.
   still running, is **skipped and counted**. Rounds never queue or start late.
 - A slot the scheduler reaches more than 1 second late, because the machine
   slept or the clock was stepped forward, is **missed and counted**, not run
-  late. After a backward step, slots that lie ahead again are run again; the
-  store ignores a second round for a slot it already holds.
+  late; every slot that passed meanwhile is counted. Timers run on the
+  monotonic clock, which stops during sleep, so the scheduler looks at the
+  wall clock at least every 5 seconds and resumes at the first slot after
+  waking. After a backward step, slots that lie ahead again are run again;
+  the store ignores a second round for a slot it already holds.
+- Offsets are fixed, so when the cap is reached the same targets tend to be
+  skipped at every slot. The first time a target is skipped for the cap, and
+  when it recovers, is logged by name.
 - On shutdown, rounds in flight are cancelled and discarded.
 - At startup and on reload, the expected concurrency,
   `Σ worstCaseRound / interval`, is compared with the cap and a warning is
@@ -470,8 +492,11 @@ targets:
 - `interval` may not exceed 10 minutes in v1.
 - The file is checked by path every 2 seconds for a change of identity, size
   or modification time, so editors and tools that replace the file by rename
-  are handled, on any file system and without a file-notification dependency.
-  `SIGHUP` also reloads, and forces a reload the check did not see.
+  are handled without a file-notification dependency. A changed file is
+  loaded once two checks in a row find it the same, so a file that is still
+  being written is not loaded; a truncated file would otherwise load as a
+  valid config with fewer targets. `SIGHUP` reloads at once, and forces a
+  reload the check did not see.
 
 ## 7. HTTP API
 

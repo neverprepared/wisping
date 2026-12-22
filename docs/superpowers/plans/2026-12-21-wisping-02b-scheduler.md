@@ -45,7 +45,7 @@ The spec leaves these open, or this plan departs from it. Each is recorded in th
 6. **A name that stops resolving is logged when it starts failing and when it recovers**, not once a minute.
 7. **Until the health endpoint exists**, `serve` logs once a minute, at warning level, how many rounds were skipped, discarded or dropped, and nothing when there were none.
 8. **The launchd plist** named in spec section 9 is left to Plan 8 with the rest of the packaging.
-9. **Kernel receive timestamps are not added.** The measurement the spec asks for is inside its limits; see Task 6.
+9. **Kernel receive timestamps are not added in this plan, and the question stays open.** On loopback under load the measurement is inside the spec's limits, but the LAN case the spec asks for could not be measured here; see the spec, section 4.
 
 ## Global Constraints
 
@@ -2816,4 +2816,8 @@ git commit -m "Measure ICMP timing against the system ping under load, and recor
 - **Plan 3:** the health endpoint reports `Scheduler.Stats`, `Watcher.Status`, `Engine.Mode` and `Store.Stats`; `serve` gains `--listen`.
 - **Plan 5:** tcp, dns and http probes are registered in `serve`; until then such targets are skipped with a warning. `scheduler.host` already knows which name each of them resolves.
 - **Plan 8:** the launchd plist; user documentation of the config-reload and ICMP-permission behaviour.
-- **Not planned:** kernel receive timestamps. Revisit only if the accuracy measurement stops passing or sub-100 µs accuracy becomes a goal.
+- **Open, no plan yet:** kernel receive timestamps. Decide from several runs of the accuracy measurement against a wired LAN host on Linux and macOS.
+
+## Changed during execution
+
+Review found defects in this plan's own code, and they were fixed on the branch after the tasks above were implemented. The code blocks above are therefore the first version, not the final one. The fixes: the scheduler rechecks the wall clock every 5 seconds and counts every missed slot; a target starved by the cap is named in the log; the clock-jump and late-start limits are pinned by tests; the config watcher loads a changed file only once it has stopped changing; `serve` takes `SIGHUP` over before it can log; the systemd smoke test requires answered pings; the accuracy test takes 500 samples and its conclusion in the spec was rewritten as an open question.

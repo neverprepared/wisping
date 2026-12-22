@@ -5,6 +5,7 @@ package scheduler_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/netip"
 	"os"
@@ -31,33 +32,41 @@ const (
 	p99Limit    = 500 * time.Microsecond
 
 	// noiseLimit is the most the system ping's own 99th percentile may
-	// exceed its median for the path to be quiet enough to judge. On a path
-	// noisier than this (Wi-Fi, a busy link) the offsets are jitter, not
-	// timestamp error, and the test reports them without a verdict.
-	noiseLimit = time.Millisecond
+	// exceed its median for the path to be quiet enough to judge: half the
+	// limit being judged. On a noisier path (Wi-Fi, a busy link) the
+	// offsets are jitter, not timestamp error, and the test reports them
+	// without a verdict.
+	noiseLimit = 250 * time.Microsecond
 
-	accuracyPings   = 150
+	// 500 samples make the 99th percentile the fifth largest. With fewer it
+	// is one or two outliers, and it moved by 300 µs between runs.
+	accuracyPings   = 500
 	accuracySpacing = 200 * time.Millisecond
 )
 
 var pingTime = regexp.MustCompile(`time=([0-9.]+) ms`)
 
-// systemPing runs the system ping and returns its round-trip times.
-func systemPing(t *testing.T, target string) []time.Duration {
-	t.Helper()
-	out, err := exec.Command("ping", "-n", "-c", strconv.Itoa(accuracyPings), "-i", "0.2", target).CombinedOutput()
-	if err != nil {
-		t.Logf("ping: %v (continuing with what it printed)", err)
-	}
+// systemPing runs the system ping and returns its round-trip times. The
+// system ping is the reference because it takes its receive time from the
+// kernel (SO_TIMESTAMP), so its figures leave out the time a reply waits for
+// the process to be scheduled; ours do not. It runs on its own goroutine in
+// compare, so it reports problems as an error instead of failing the test.
+func systemPing(target string) ([]time.Duration, error) {
+	cmd := exec.Command("ping", "-n", "-c", strconv.Itoa(accuracyPings), "-i", "0.2", target)
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // a decimal point, whatever the locale
+	out, runErr := cmd.CombinedOutput()        // ping exits non-zero on any loss; what it printed still counts
 	var times []time.Duration
 	for _, m := range pingTime.FindAllSubmatch(out, -1) {
 		ms, err := strconv.ParseFloat(string(m[1]), 64)
 		if err != nil {
-			t.Fatalf("ping printed an unreadable time %q", m[1])
+			return nil, fmt.Errorf("ping printed an unreadable time %q", m[1])
 		}
 		times = append(times, time.Duration(ms*float64(time.Millisecond)))
 	}
-	return times
+	if len(times) == 0 {
+		return nil, errors.Join(fmt.Errorf("ping printed no times: %.200s", out), runErr)
+	}
+	return times, nil
 }
 
 // quantile returns the q-quantile of a sorted, non-empty slice by nearest rank.
@@ -71,12 +80,23 @@ func quantile(sorted []time.Duration, q float64) time.Duration {
 // ping's own times (99th percentile minus median) as a measure of path noise.
 func compare(t *testing.T, label string, e *icmp.Engine, addr netip.Addr) (median, p99, noise time.Duration) {
 	t.Helper()
-	sys := make(chan []time.Duration, 1)
-	go func() { sys <- systemPing(t, addr.String()) }()
+	type pinged struct {
+		times []time.Duration
+		err   error
+	}
+	sys := make(chan pinged, 1)
+	go func() {
+		times, err := systemPing(addr.String())
+		sys <- pinged{times, err}
+	}()
 	time.Sleep(100 * time.Millisecond)
 	res := e.Round(context.Background(), probe.ResolvedTarget{Addr: addr},
 		probe.RoundSettings{Pings: accuracyPings, Spacing: accuracySpacing, Timeout: time.Second})
-	ours, theirs := res.Timings, <-sys
+	got := <-sys
+	if got.err != nil {
+		t.Fatalf("%s: system ping: %v", label, got.err)
+	}
+	ours, theirs := res.Timings, got.times
 	if len(ours) < accuracyPings*9/10 || len(theirs) < accuracyPings*9/10 {
 		t.Fatalf("%s: too few replies to compare: %d of ours, %d of ping's, of %d", label, len(ours), len(theirs), accuracyPings)
 	}
@@ -96,10 +116,14 @@ func compare(t *testing.T, label string, e *icmp.Engine, addr netip.Addr) (media
 // targets scheduled as in production, the store writing their rounds, and a
 // goroutine producing garbage so the collector runs often.
 //
-// It needs a LAN host that answers pings and takes about two minutes, so it
+// The verdict is taken under load, as the spec asks; the idle figures are
+// logged for comparison. One run is one sample of a figure that varies from
+// run to run, so judge by several.
+//
+// It needs a LAN host that answers pings and takes about four minutes, so it
 // runs only when WISPING_ACCURACY_TARGET names that host's IP address:
 //
-//	WISPING_ACCURACY_TARGET=192.168.1.1 go test -run TimingAccuracy -v ./internal/scheduler/
+//	WISPING_ACCURACY_TARGET=192.168.1.1 go test -run TimingAccuracy -v -timeout 600s ./internal/scheduler/
 func TestTimingAccuracyUnderLoad(t *testing.T) {
 	target := os.Getenv("WISPING_ACCURACY_TARGET")
 	if target == "" {
