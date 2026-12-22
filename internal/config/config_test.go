@@ -4,6 +4,7 @@
 package config
 
 import (
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -360,4 +361,54 @@ func TestSpecExampleParses(t *testing.T) {
 	if web.Settings.Pings != 20 {
 		t.Errorf("europe/web pings = %d, want 20 from defaults", web.Settings.Pings)
 	}
+}
+
+// TestSameProbing changes each exported field of a Target in turn. It walks
+// the struct by reflection so a field added later cannot be forgotten: it
+// must either change the answer or be listed as display-only here.
+func TestSameProbing(t *testing.T) {
+	base := Target{
+		ID: "a/b", Title: "B", Probe: "icmp", Host: "192.0.2.1", Port: 80,
+		Resolver: "192.0.2.53", Query: "example.com", QueryType: "A", ExpectRcode: "NOERROR",
+		URL: "https://example.com/",
+		Settings: Settings{
+			Interval: time.Minute, Spacing: time.Second, Timeout: 3 * time.Second,
+			ConnectTimeout: 900 * time.Millisecond, Pings: 20, Family: "auto", Renderer: "smoke",
+		},
+	}
+	same := base
+	if !base.SameProbing(&same) {
+		t.Fatal("a target is not the same as its copy")
+	}
+	displayOnly := map[string]bool{"Title": true, "Settings.Renderer": true}
+
+	var walk func(prefix string, v reflect.Value, changed *Target)
+	walk = func(prefix string, v reflect.Value, changed *Target) {
+		for i := range v.NumField() {
+			f, name := v.Field(i), prefix+v.Type().Field(i).Name
+			if !v.Type().Field(i).IsExported() {
+				continue
+			}
+			if f.Kind() == reflect.Struct {
+				walk(name+".", f, changed)
+				continue
+			}
+			old := reflect.New(f.Type()).Elem()
+			old.Set(f)
+			switch f.Kind() {
+			case reflect.String:
+				f.SetString(f.String() + "x")
+			case reflect.Int, reflect.Int64:
+				f.SetInt(f.Int() + 1)
+			default:
+				t.Fatalf("%s: field kind %s is not handled by this test", name, f.Kind())
+			}
+			if got, want := base.SameProbing(changed), displayOnly[name]; got != want {
+				t.Errorf("after changing %s: SameProbing = %v, want %v", name, got, want)
+			}
+			f.Set(old)
+		}
+	}
+	changed := base
+	walk("", reflect.ValueOf(&changed).Elem(), &changed)
 }
