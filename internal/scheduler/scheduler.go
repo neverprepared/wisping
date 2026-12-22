@@ -260,13 +260,20 @@ func (s *Scheduler) run(ctx context.Context, t *config.Target, p probe.Probe) {
 			slog.Debug("slots missed", "target", t.ID, "first", slot, "late", late, "missed", missed)
 			continue
 		}
-		s.fire(t, p, slot)
+		s.fire(ctx, t, p, slot)
 	}
 }
 
 // fire starts the round for a slot, or skips the slot. Rounds never queue.
-func (s *Scheduler) fire(t *config.Target, p probe.Probe, slot time.Time) {
+// ctx is the runner's: Apply and Stop cancel it while holding s.mu, so
+// checking it under the same lock means a runner that has been told to stop
+// never starts one more round.
+func (s *Scheduler) fire(ctx context.Context, t *config.Target, p probe.Probe, slot time.Time) {
 	s.mu.Lock()
+	if ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
 	switch {
 	case s.busy[t.ID]:
 		s.stats.SkippedBusy++

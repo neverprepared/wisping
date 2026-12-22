@@ -214,23 +214,38 @@ func TestLossAttrs(t *testing.T) {
 	}
 }
 
-// TestServeTakesSIGHUPBeforeItLogs sends SIGHUP the moment the first log
-// line appears, on a fresh data directory, where that line comes from the
-// database migration. If serve had not taken the signal over by then, the
-// signal's default action would kill this test process.
+// hupOnFirstWrite sends SIGHUP to this process from inside the logger's
+// first write, so the signal arrives at the earliest moment a supervisor
+// watching the log could send it.
+type hupOnFirstWrite struct {
+	syncBuffer
+	once sync.Once
+	err  error
+}
+
+func (h *hupOnFirstWrite) Write(p []byte) (int, error) {
+	h.once.Do(func() { h.err = syscall.Kill(os.Getpid(), syscall.SIGHUP) })
+	return h.syncBuffer.Write(p)
+}
+
+// TestServeTakesSIGHUPBeforeItLogs sends SIGHUP at serve's first log line,
+// which on a fresh data directory comes from the database migration, before
+// "wisping started". If serve had not taken the signal over by then, its
+// default action would kill this test process, and the run would fail.
 func TestServeTakesSIGHUPBeforeItLogs(t *testing.T) {
+	watchEvery = time.Hour
+	t.Cleanup(func() { watchEvery = config.DefaultWatchEvery })
 	cfg := writeConfig(t, "targets:\n  first:"+serveTarget)
-	log := &syncBuffer{}
+	log := &hupOnFirstWrite{}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	exit := make(chan int, 1)
 	go func() { exit <- serve(ctx, []string{"--config", cfg, "--data", t.TempDir()}, log) }()
 
-	waitForLog(t, log, "level=")
-	if err := syscall.Kill(os.Getpid(), syscall.SIGHUP); err != nil {
-		t.Fatal(err)
+	waitForLog(t, &log.syncBuffer, "config reloaded")
+	if log.err != nil {
+		t.Fatal(log.err)
 	}
-	waitForLog(t, log, "config reloaded")
 	cancel()
 	select {
 	case code := <-exit:

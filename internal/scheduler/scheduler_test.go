@@ -344,6 +344,9 @@ func TestStartsAHalfSecondLate(t *testing.T) {
 		s.now = func() time.Time { return time.Now().Round(0).Add(time.Duration(skew.Load())) }
 		// The second slot, so that there is always room before it.
 		slot := NextSlot(time.Now(), interval, Offset("a", interval)).Add(interval)
+		if last := time.Until(slot) % maxWait; last != 0 && last <= time.Second {
+			t.Fatalf("the runner's last wait before the slot is only %v; this test needs it longer than 1 s, so the step lands inside it", last)
+		}
 
 		s.Apply(snap(tgt("a", interval)))
 		// During the runner's last wait before the slot, the wall clock
@@ -371,12 +374,15 @@ func TestMissesASlotItWokeTooLateFor(t *testing.T) {
 		s := newSched(p, c)
 		s.now = func() time.Time { return time.Now().Round(0).Add(time.Duration(skew.Load())) }
 		first := slotsFrom(time.Now(), "a", interval, 1)[0]
+		if d := time.Until(NextSlot(time.Now(), interval, Offset("a", interval))); d > maxWait {
+			t.Fatalf("the first slot is %v away; this test needs it within one wait of %v, so the runner sleeps straight through to it", d, maxWait)
+		}
 
 		s.Apply(snap(tgt("a", interval)))
 		synctest.Wait() // the runner is asleep, waiting for its first slot
-		// The wall clock steps 3.5 s forward: the runner will wake 3.5 s
-		// after its slot, which is too late to start the round.
-		skew.Store(int64(3500 * time.Millisecond))
+		// The wall clock steps 1.5 s forward: the runner will wake 1.5 s
+		// after its slot, just over the limit, too late to start the round.
+		skew.Store(int64(1500 * time.Millisecond))
 		time.Sleep(45*time.Second + odd)
 		s.Stop()
 

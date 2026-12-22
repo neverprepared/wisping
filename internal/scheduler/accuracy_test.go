@@ -186,7 +186,7 @@ func TestTimingAccuracyUnderLoad(t *testing.T) {
 	t.Logf("load: %d rounds in flight, %d stored, %d skipped, store queue %d", ss.Running, ss.Stored,
 		ss.SkippedBusy+ss.SkippedCap+ss.Missed, st.Stats().QueueDepth)
 	if noise > noiseLimit {
-		t.Logf("no verdict: the path is too noisy to judge (ping's own p99 is %v above its median, limit %v); use a wired LAN host or 127.0.0.1", noise, noiseLimit)
+		t.Logf("no verdict: the path is too noisy to judge (ping's own p99 is %v above its median, limit %v); use a wired LAN host", noise, noiseLimit)
 		return
 	}
 	if median > medianLimit {
